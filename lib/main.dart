@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:home_widget/home_widget.dart';
 
 void main() => runApp(const MeuApp());
 
@@ -281,12 +282,25 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
 
   List<String> get categoriasGasto => categorias.where((c) => c != 'Salário').toList();
 
-  @override
-  void initState() {
-    super.initState();
-    tabCtrl = TabController(length: 4, vsync: this);
-    _carregar();
-  }
+@override void initState() {
+  super.initState();
+  tabCtrl = TabController(length: 3, vsync: this);
+  _carregar();
+  HomeWidget.initiallyLaunchedFromHomeWidget().then((uri) {
+    if (uri != null) _abrirPeloWidget(uri);
+  });
+  HomeWidget.widgetClicked.listen((uri) {
+    if (uri != null) _abrirPeloWidget(uri);
+  });
+}
+
+void _abrirPeloWidget(Uri uri) {
+  Future.delayed(const Duration(milliseconds: 500), () {
+    if (!mounted) return;
+    if (uri.host == 'entrada') _abrirForm(tipoPadrao: 'entrada');
+    if (uri.host == 'gasto') _abrirForm(tipoPadrao: 'gasto');
+  });
+}
 
   @override
   void dispose() {
