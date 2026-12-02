@@ -1,192 +1,1429 @@
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:file_picker/file_picker.dart';
 
 void main() => runApp(const MeuApp());
 
-class MeuApp extends StatelessWidget {
+// =====================================================
+//  FUNÇÕES AUXILIARES (acentos, valores e datas)
+// =====================================================
+
+const Map<String, String> _acentos = {
+  'á': 'a', 'à': 'a', 'â': 'a', 'ã': 'a', 'ä': 'a',
+  'é': 'e', 'è': 'e', 'ê': 'e', 'ë': 'e',
+  'í': 'i', 'ì': 'i', 'î': 'i', 'ï': 'i',
+  'ó': 'o', 'ò': 'o', 'ô': 'o', 'õ': 'o', 'ö': 'o',
+  'ú': 'u', 'ù': 'u', 'û': 'u', 'ü': 'u',
+  'ç': 'c',
+};
+
+// Tira os acentos de um texto em minúsculas
+String _semAcento(String s) {
+  _acentos.forEach((k, v) {
+    s = s.replaceAll(k, v);
+  });
+  return s;
+}
+
+// Lê um valor em reais. Aceita 35,50  35.50  1.500,00  1500  R$ 35,50
+double? _lerValor(String texto) {
+  var s = texto.replaceAll('R\$', '').replaceAll(' ', '').trim();
+  if (s.isEmpty) return null;
+  final temVirgula = s.contains(',');
+  final temPonto = s.contains('.');
+  if (temVirgula && temPonto) {
+    if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
+      s = s.replaceAll('.', '').replaceAll(',', '.');
+    } else {
+      s = s.replaceAll(',', '');
+    }
+  } else if (temVirgula) {
+    s = s.replaceAll(',', '.');
+  } else if (temPonto) {
+    final partes = s.split('.');
+    if (partes.length > 2) {
+      s = s.replaceAll('.', '');
+    } else if (partes[1].length == 3 && partes[0].isNotEmpty && partes[0] != '0') {
+      s = partes.join();
+    }
+  }
+  return double.tryParse(s);
+}
+
+// Lê uma data: 2026-03-15  15/03/2026  15/03/26  15/03  15-03-2026
+DateTime? _lerData(String texto) {
+  final s = texto.trim().replaceAll('"', '');
+  if (s.isEmpty) return null;
+  final iso = DateTime.tryParse(s);
+  if (iso != null) return iso;
+  final m = RegExp(r'^(\d{1,2})[/\-.](\d{1,2})(?:[/\-.](\d{2,4}))?$').firstMatch(s);
+  if (m == null) return null;
+  final dia = int.parse(m.group(1)!);
+  final mes = int.parse(m.group(2)!);
+  var ano = DateTime.now().year;
+  if (m.group(3) != null) {
+    ano = int.parse(m.group(3)!);
+    if (ano < 100) ano += 2000;
+  }
+  if (mes < 1 || mes > 12 || dia < 1 || dia > 31) return null;
+  return DateTime(ano, mes, dia);
+}
+
+String _chaveMes(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}';
+
+// =====================================================
+//  MODELOS
+// =====================================================
+
+class Lancamento {
+  String descricao;
+  double valor;
+  String tipo;
+  String categoria;
+  String pagamento;
+  String data;
+  String? fixaId; // se veio de uma despesa fixa
+  bool pendente; // true = valor estimado, falta confirmar
+
+  Lancamento({
+    required this.descricao,
+    required this.valor,
+    required this.tipo,
+    required this.categoria,
+    required this.pagamento,
+    required this.data,
+    this.fixaId,
+    this.pendente = false,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'descricao': descricao,
+        'valor': valor,
+        'tipo': tipo,
+        'categoria': categoria,
+        'pagamento': pagamento,
+        'data': data,
+        'fixaId': fixaId,
+        'pendente': pendente,
+      };
+
+  factory Lancamento.fromJson(Map<String, dynamic> j) => Lancamento(
+        descricao: (j['descricao'] ?? '').toString(),
+        valor: double.tryParse((j['valor'] ?? 0).toString()) ?? 0,
+        tipo: (j['tipo'] ?? 'gasto').toString(),
+        categoria: (j['categoria'] ?? 'Outros').toString(),
+        pagamento: (j['pagamento'] ?? 'dinheiro').toString(),
+        data: (j['data'] ?? DateTime.now().toIso8601String()).toString(),
+        fixaId: j['fixaId']?.toString(),
+        pendente: j['pendente'] == true,
+      );
+}
+
+class DespesaFixa {
+  String id;
+  String descricao;
+  double valor;
+  String categoria;
+  String pagamento;
+  int dia; // dia do mês em que vence
+  bool valorFixo; // true = mesmo valor todo mês / false = muda todo mês
+  bool ativa;
+  String inicio; // mês em que começou (aaaa-mm)
+  List<String> gerados; // meses que já foram lançados
+
+  DespesaFixa({
+    required this.id,
+    required this.descricao,
+    required this.valor,
+    required this.categoria,
+    required this.pagamento,
+    required this.dia,
+    required this.valorFixo,
+    required this.ativa,
+    required this.inicio,
+    List<String>? gerados,
+  }) : gerados = gerados ?? [];
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'descricao': descricao,
+        'valor': valor,
+        'categoria': categoria,
+        'pagamento': pagamento,
+        'dia': dia,
+        'valorFixo': valorFixo,
+        'ativa': ativa,
+        'inicio': inicio,
+        'gerados': gerados,
+      };
+
+  factory DespesaFixa.fromJson(Map<String, dynamic> j) => DespesaFixa(
+        id: (j['id'] ?? DateTime.now().millisecondsSinceEpoch).toString(),
+        descricao: (j['descricao'] ?? '').toString(),
+        valor: double.tryParse((j['valor'] ?? 0).toString()) ?? 0,
+        categoria: (j['categoria'] ?? 'Outros').toString(),
+        pagamento: (j['pagamento'] ?? 'dinheiro').toString(),
+        dia: int.tryParse((j['dia'] ?? 1).toString()) ?? 1,
+        valorFixo: j['valorFixo'] != false,
+        ativa: j['ativa'] != false,
+        inicio: (j['inicio'] ?? _chaveMes(DateTime.now())).toString(),
+        gerados: (j['gerados'] is List)
+            ? (j['gerados'] as List).map((e) => e.toString()).toList()
+            : <String>[],
+      );
+}
+
+// =====================================================
+//  APP (tema claro/escuro salvo no celular)
+// =====================================================
+
+class MeuApp extends StatefulWidget {
   const MeuApp({super.key});
+  @override
+  State<MeuApp> createState() => _MeuAppState();
+}
+
+class _MeuAppState extends State<MeuApp> {
+  bool noturno = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _carregarTema();
+  }
+
+  Future<void> _carregarTema() async {
+    final p = await SharedPreferences.getInstance();
+    final v = p.getBool('noturno') ?? false;
+    if (mounted) setState(() => noturno = v);
+  }
+
+  Future<void> _mudarTema(bool v) async {
+    setState(() => noturno = v);
+    final p = await SharedPreferences.getInstance();
+    await p.setBool('noturno', v);
+  }
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'Meu Orçamento',
-      theme: ThemeData(useMaterial3: true, colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple)),
-      home: const TelaPrincipal(),
+      theme: ThemeData(
+        useMaterial3: true,
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple, brightness: Brightness.light),
+      ),
+      darkTheme: ThemeData(
+        useMaterial3: true,
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple, brightness: Brightness.dark),
+      ),
+      themeMode: noturno ? ThemeMode.dark : ThemeMode.light,
+      home: TelaPrincipal(onTema: _mudarTema, noturno: noturno),
     );
   }
 }
 
-class Lancamento {
-  String descricao; double valor; String tipo; String categoria; String pagamento; String data;
-  Lancamento({required this.descricao, required this.valor, required this.tipo, required this.categoria, required this.pagamento, required this.data});
-  Map<String, dynamic> toJson() => {'descricao': descricao, 'valor': valor, 'tipo': tipo, 'categoria': categoria, 'pagamento': pagamento, 'data': data};
-  factory Lancamento.fromJson(Map<String, dynamic> j) => Lancamento(descricao: j['descricao'] ?? '', valor: (j['valor'] ?? 0).toDouble(), tipo: j['tipo'] ?? 'gasto', categoria: j['categoria'] ?? 'Outros', pagamento: j['pagamento'] ?? 'dinheiro', data: j['data'] ?? DateTime.now().toIso8601String());
-}
+// =====================================================
+//  TELA PRINCIPAL
+// =====================================================
 
 class TelaPrincipal extends StatefulWidget {
-  const TelaPrincipal({super.key});
+  final Function(bool) onTema;
+  final bool noturno;
+  const TelaPrincipal({super.key, required this.onTema, required this.noturno});
   @override
   State<TelaPrincipal> createState() => _TelaPrincipalState();
 }
 
-class _TelaPrincipalState extends State<TelaPrincipal> {
+class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProviderStateMixin {
   List<Lancamento> todos = [];
+  List<DespesaFixa> fixas = [];
+  Map<String, double> limites = {}; // categoria -> limite mensal
   DateTime mesAtual = DateTime(DateTime.now().year, DateTime.now().month, 1);
   String busca = '';
   String filtroTipo = 'todos';
+  late TabController tabCtrl;
+  final textoCtrl = TextEditingController();
+  final chatCtrl = ScrollController();
+  // 0 = Assistente, 1 = Aplicativo
+  int modo = 0;
+  List<String> conversa = ['🤖 Oi! Me fala o gasto como você fala.\nEx: almoço 35 #viagem ontem cartão'];
 
-  final categorias = ['Mercado','Alimentação','Combustível','Manutenção','Transporte','Saúde','Lazer','Compras','Casa','Educação','Viagem','Outros','Salário'];
-  final pagamentos = ['dinheiro','cartão','sodexo'];
+  final categorias = ['Mercado', 'Alimentação', 'Combustível', 'Manutenção', 'Transporte', 'Saúde', 'Lazer', 'Compras', 'Casa', 'Educação', 'Viagem', 'Outros', 'Salário'];
+  final pagamentos = ['dinheiro', 'cartão', 'sodexo', 'pix'];
+  final Map<String, String> mapaPalavras = {
+    'mercado': 'Mercado', 'supermercado': 'Mercado', 'feira': 'Mercado',
+    'almoco': 'Alimentação', 'jantar': 'Alimentação', 'lanche': 'Alimentação', 'pizza': 'Alimentação',
+    'acai': 'Alimentação', 'padaria': 'Alimentação', 'ifood': 'Alimentação', 'restaurante': 'Alimentação',
+    'gasolina': 'Combustível', 'etanol': 'Combustível', 'combustivel': 'Combustível',
+    'oficina': 'Manutenção',
+    'uber': 'Transporte', 'onibus': 'Transporte', 'metro': 'Transporte',
+    'farmacia': 'Saúde', 'remedio': 'Saúde', 'consulta': 'Saúde', 'dentista': 'Saúde',
+    'cinema': 'Lazer', 'bar': 'Lazer',
+    'roupa': 'Compras', 'tenis': 'Compras',
+    'racao': 'Casa', 'aluguel': 'Casa', 'luz': 'Casa', 'agua': 'Casa', 'internet': 'Casa', 'condominio': 'Casa',
+    'escola': 'Educação', 'curso': 'Educação', 'faculdade': 'Educação',
+    'viagem': 'Viagem',
+    'salario': 'Salário',
+  };
+
+  List<String> get categoriasGasto => categorias.where((c) => c != 'Salário').toList();
 
   @override
-  void initState() { super.initState(); _carregar(); }
+  void initState() {
+    super.initState();
+    tabCtrl = TabController(length: 4, vsync: this);
+    _carregar();
+  }
+
+  @override
+  void dispose() {
+    tabCtrl.dispose();
+    textoCtrl.dispose();
+    chatCtrl.dispose();
+    super.dispose();
+  }
+
+  // ---------- SALVAR / CARREGAR ----------
 
   Future<void> _carregar() async {
-    final prefs = await SharedPreferences.getInstance();
-    final s = prefs.getString('lancamentos');
-    if (s != null) { setState(() { todos = (jsonDecode(s) as List).map((e) => Lancamento.fromJson(e)).toList(); }); }
+    final p = await SharedPreferences.getInstance();
+    try {
+      final s = p.getString('lancamentos');
+      if (s != null) {
+        todos = (jsonDecode(s) as List).map((e) => Lancamento.fromJson(Map<String, dynamic>.from(e))).toList();
+      }
+    } catch (_) {}
+    try {
+      final s = p.getString('fixas');
+      if (s != null) {
+        fixas = (jsonDecode(s) as List).map((e) => DespesaFixa.fromJson(Map<String, dynamic>.from(e))).toList();
+      }
+    } catch (_) {}
+    try {
+      final s = p.getString('limites');
+      if (s != null) {
+        final m = Map<String, dynamic>.from(jsonDecode(s));
+        limites = m.map((k, v) => MapEntry(k, double.tryParse(v.toString()) ?? 0));
+      }
+    } catch (_) {}
+    final mudou = _gerarFixas();
+    if (mudou) await _salvar();
+    if (mounted) setState(() {});
   }
 
   Future<void> _salvar() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('lancamentos', jsonEncode(todos.map((e) => e.toJson()).toList()));
+    final p = await SharedPreferences.getInstance();
+    await p.setString('lancamentos', jsonEncode(todos.map((e) => e.toJson()).toList()));
+    await p.setString('fixas', jsonEncode(fixas.map((e) => e.toJson()).toList()));
   }
+
+  Future<void> _salvarLimites() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString('limites', jsonEncode(limites));
+  }
+
+  void _aviso(String msg) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  // ---------- CÁLCULOS E FORMATOS ----------
+
+  List<Lancamento> filtradosMes(DateTime m) => todos.where((e) {
+        final d = DateTime.tryParse(e.data) ?? DateTime.now();
+        return d.year == m.year && d.month == m.month;
+      }).toList();
 
   List<Lancamento> get filtrados {
-    return todos.where((e) {
-      final d = DateTime.tryParse(e.data) ?? DateTime.now();
-      if (d.year != mesAtual.year || d.month != mesAtual.month) return false;
-      if (filtroTipo != 'todos' && e.tipo != filtroTipo) return false;
-      if (busca.isNotEmpty && !e.descricao.toLowerCase().contains(busca.toLowerCase())) return false;
-      return true;
-    }).toList()..sort((a,b) => b.data.compareTo(a.data));
+    var l = filtradosMes(mesAtual);
+    if (filtroTipo != 'todos') l = l.where((e) => e.tipo == filtroTipo).toList();
+    if (busca.isNotEmpty) l = l.where((e) => e.descricao.toLowerCase().contains(busca.toLowerCase())).toList();
+    l.sort((a, b) => b.data.compareTo(a.data));
+    return l;
   }
 
-  double get totalEntradas => filtrados.where((e) => e.tipo == 'entrada').fold(0, (s,e) => s + e.valor);
-  double get totalGastos => filtrados.where((e) => e.tipo == 'gasto').fold(0, (s,e) => s + e.valor);
-  double get saldoMes => totalEntradas - totalGastos;
-  double get saldoTotal => todos.where((e) => e.tipo == 'entrada').fold(0.0,(s,e)=>s+e.valor) - todos.where((e) => e.tipo == 'gasto').fold(0.0,(s,e)=>s+e.valor);
+  double soma(List<Lancamento> l, String t) => l.where((e) => e.tipo == t).fold<double>(0, (s, e) => s + e.valor);
 
-  String fmtData(String iso) {
+  String fmtV(double v) {
+    final neg = v < 0;
+    final partes = v.abs().toStringAsFixed(2).split('.');
+    final inteiro = partes[0].replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (m) => '.');
+    return '${neg ? '-' : ''}R\$ $inteiro,${partes[1]}';
+  }
+
+  String fmtD(String iso) {
     final d = DateTime.tryParse(iso);
     if (d == null) return iso;
-    return '${d.day.toString().padLeft(2,'0')}/${d.month.toString().padLeft(2,'0')}/${d.year} ${d.hour.toString().padLeft(2,'0')}:${d.minute.toString().padLeft(2,'0')}';
+    return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
   }
 
-  String fmtValor(double v) => 'R\$ ${v.toStringAsFixed(2).replaceAll('.', ',')}';
-  String nomeMes(DateTime d) { const m = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro']; return '${m[d.month-1]} ${d.year}'; }
+  String nomeMes(DateTime d) {
+    const m = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+    return '${m[d.month - 1]} ${d.year}';
+  }
+
+  // Gastos do mês mostrado (usado nos resumos)
+  Map<String, double> get porCategoria {
+    final m = <String, double>{};
+    for (final e in filtradosMes(mesAtual).where((x) => x.tipo == 'gasto')) {
+      m[e.categoria] = (m[e.categoria] ?? 0) + e.valor;
+    }
+    return m;
+  }
+
+  Map<String, double> get porPagamento {
+    final m = <String, double>{};
+    for (final e in filtradosMes(mesAtual).where((x) => x.tipo == 'gasto')) {
+      m[e.pagamento] = (m[e.pagamento] ?? 0) + e.valor;
+    }
+    return m;
+  }
+
+  // ---------- DESPESAS FIXAS ----------
+
+  DespesaFixa? _fixaPorId(String? id) {
+    if (id == null) return null;
+    for (final f in fixas) {
+      if (f.id == id) return f;
+    }
+    return null;
+  }
+
+  // Cria os lançamentos das despesas fixas que ainda não foram criados neste mês
+  bool _gerarFixas() {
+    bool mudou = false;
+    final agora = DateTime.now();
+    for (final f in fixas) {
+      if (!f.ativa) continue;
+      final partes = f.inicio.split('-');
+      var ano = int.tryParse(partes[0]) ?? agora.year;
+      var mes = partes.length > 1 ? (int.tryParse(partes[1]) ?? agora.month) : agora.month;
+      while (ano < agora.year || (ano == agora.year && mes <= agora.month)) {
+        final chave = _chaveMes(DateTime(ano, mes, 1));
+        if (!f.gerados.contains(chave)) {
+          final ultimoDia = DateTime(ano, mes + 1, 0).day;
+          final dia = f.dia > ultimoDia ? ultimoDia : f.dia;
+          todos.add(Lancamento(
+            descricao: f.descricao,
+            valor: f.valor,
+            tipo: 'gasto',
+            categoria: f.categoria,
+            pagamento: f.pagamento,
+            data: DateTime(ano, mes, dia, 12).toIso8601String(),
+            fixaId: f.id,
+            pendente: !f.valorFixo,
+          ));
+          f.gerados.add(chave);
+          mudou = true;
+        }
+        mes++;
+        if (mes > 12) {
+          mes = 1;
+          ano++;
+        }
+      }
+    }
+    return mudou;
+  }
+
+  // ---------- LIMITES E ALERTAS ----------
+
+  double _gastoCat(String cat, DateTime mes) {
+    return filtradosMes(mes).where((e) => e.tipo == 'gasto' && e.categoria == cat).fold<double>(0, (s, e) => s + e.valor);
+  }
+
+  String? _msgLimite(String cat, DateTime mes) {
+    final lim = limites[cat] ?? 0;
+    if (lim <= 0) return null;
+    final gasto = _gastoCat(cat, DateTime(mes.year, mes.month, 1));
+    final pct = gasto / lim;
+    if (pct >= 1) {
+      return '🚨 $cat: passou do limite! ${fmtV(gasto)} de ${fmtV(lim)}';
+    }
+    if (pct >= 0.8) {
+      return '⚠️ $cat: você já usou ${(pct * 100).round()}% do limite (${fmtV(gasto)} de ${fmtV(lim)})';
+    }
+    return null;
+  }
+
+  List<String> _alertas(DateTime mes) {
+    final r = <String>[];
+    final pend = todos.where((e) => e.pendente).length;
+    if (pend > 0) r.add('🔁 $pend despesa(s) fixa(s) esperando você confirmar o valor');
+    for (final cat in limites.keys) {
+      final m = _msgLimite(cat, mes);
+      if (m != null) r.add(m);
+    }
+    return r;
+  }
+
+  Widget _cardAlertas(List<String> alertas, {int max = 3, EdgeInsets margem = const EdgeInsets.fromLTRB(12, 8, 12, 0)}) {
+    final mostrar = alertas.take(max).toList();
+    final extra = alertas.length - mostrar.length;
+    return Container(
+      width: double.infinity,
+      margin: margem,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(color: Colors.orange.shade100, borderRadius: BorderRadius.circular(12)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ...mostrar.map((m) => Padding(
+                padding: const EdgeInsets.symmetric(vertical: 1),
+                child: Text(m, style: const TextStyle(color: Colors.black87, fontSize: 13)),
+              )),
+          if (extra > 0) Text('+ $extra aviso(s) na aba Resumos', style: const TextStyle(color: Colors.black54, fontSize: 12)),
+        ],
+      ),
+    );
+  }
+
+  // ---------- ASSISTENTE (texto natural) ----------
+
+  // Transforma uma frase em lançamento. Devolve null se não achar o valor.
+  Lancamento? _interpretar(String texto) {
+    var t = texto.toLowerCase().trim();
+    if (t.isEmpty) return null;
+    final agora = DateTime.now();
+    DateTime data = agora;
+
+    // 1) categoria por #tag (ex: #viagem)
+    String categoria = 'Outros';
+    bool achouCategoria = false;
+    final mTag = RegExp(r'#(\S+)').firstMatch(t);
+    if (mTag != null) {
+      final tag = _semAcento(mTag.group(1)!);
+      for (final c in categorias) {
+        if (_semAcento(c.toLowerCase()).startsWith(tag)) {
+          categoria = c;
+          achouCategoria = true;
+          break;
+        }
+      }
+      t = t.replaceFirst(mTag.group(0)!, ' ');
+    }
+
+    // 2) data escrita (ex: 15/03 ou 15/03/2026)
+    final mData = RegExp(r'(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?').firstMatch(t);
+    if (mData != null) {
+      final dia = int.parse(mData.group(1)!);
+      final mes = int.parse(mData.group(2)!);
+      var ano = agora.year;
+      if (mData.group(3) != null) {
+        ano = int.parse(mData.group(3)!);
+        if (ano < 100) ano += 2000;
+      }
+      if (dia >= 1 && dia <= 31 && mes >= 1 && mes <= 12) {
+        data = DateTime(ano, mes, dia, agora.hour, agora.minute, agora.second);
+        t = t.replaceFirst(mData.group(0)!, ' ');
+      }
+    }
+
+    // 3) hoje / ontem / anteontem
+    if (t.contains('anteontem')) {
+      data = agora.subtract(const Duration(days: 2));
+      t = t.replaceAll('anteontem', ' ');
+    } else if (t.contains('ontem')) {
+      data = agora.subtract(const Duration(days: 1));
+      t = t.replaceAll('ontem', ' ');
+    }
+    t = t.replaceAll('hoje', ' ');
+
+    final ts = _semAcento(t);
+    final palavras = ts.split(RegExp(r'[^a-z0-9]+')).where((w) => w.isNotEmpty).toSet();
+
+    // 4) tipo e forma de pagamento
+    String tipo = 'gasto';
+    if (palavras.contains('entrada') || palavras.contains('recebi') || palavras.contains('salario') || palavras.contains('receita')) {
+      tipo = 'entrada';
+    }
+    String pagamento = 'dinheiro';
+    if (palavras.contains('cartao') || palavras.contains('credito') || palavras.contains('debito')) pagamento = 'cartão';
+    if (palavras.contains('sodexo')) pagamento = 'sodexo';
+    if (palavras.contains('pix')) pagamento = 'pix';
+
+    // 5) categoria por palavra-chave
+    if (!achouCategoria) {
+      for (final e in mapaPalavras.entries) {
+        if (palavras.contains(e.key)) {
+          categoria = e.value;
+          achouCategoria = true;
+          break;
+        }
+      }
+    }
+    if (tipo == 'entrada' && !achouCategoria) categoria = 'Salário';
+
+    // 6) valor (o último número da frase)
+    final regNum = RegExp(r'\d+(?:[.,]\d+)*');
+    final nums = regNum.allMatches(t).toList();
+    if (nums.isEmpty) return null;
+    final valor = _lerValor(nums.last.group(0)!);
+    if (valor == null || valor <= 0) return null;
+
+    // 7) descrição = o que sobrou
+    const ignorar = <String>{
+      'entrada', 'recebi', 'receita', 'gasto', 'gastei', 'paguei', 'saida', 'saída',
+      'cartão', 'cartao', 'crédito', 'credito', 'débito', 'debito', 'sodexo', 'dinheiro',
+      'pix', 'reais', 'real', 'r\$',
+    };
+    var desc = t
+        .replaceAll(regNum, ' ')
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty && !ignorar.contains(w))
+        .join(' ')
+        .trim();
+    if (desc.isEmpty) desc = 'Lançamento';
+    desc = desc[0].toUpperCase() + desc.substring(1);
+
+    return Lancamento(
+      descricao: desc,
+      valor: valor,
+      tipo: tipo,
+      categoria: categoria,
+      pagamento: pagamento,
+      data: data.toIso8601String(),
+    );
+  }
+
+  void _rolarChat() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (chatCtrl.hasClients) {
+        chatCtrl.animateTo(
+          chatCtrl.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  void _lancarNatural(String texto) {
+    if (texto.trim().isEmpty) return;
+    final l = _interpretar(texto);
+    setState(() {
+      conversa.add('🧑 $texto');
+      if (l == null) {
+        conversa.add('🤖 Não achei o valor. Tenta: almoço 35');
+      } else {
+        todos.add(l);
+        final icone = l.tipo == 'entrada' ? '💰' : '💸';
+        conversa.add('🤖 Salvo! ✅\n$icone ${l.descricao} - ${fmtV(l.valor)} - ${l.categoria} - ${l.pagamento} - ${fmtD(l.data)}');
+        if (l.tipo == 'gasto') {
+          final aviso = _msgLimite(l.categoria, DateTime.tryParse(l.data) ?? DateTime.now());
+          if (aviso != null) conversa.add('🤖 $aviso');
+        }
+      }
+    });
+    if (l != null) _salvar();
+    textoCtrl.clear();
+    _rolarChat();
+  }
+
+  // ---------- FORMULÁRIO DE LANÇAMENTO ----------
 
   void _abrirForm({Lancamento? editar, String tipoPadrao = 'gasto'}) {
     final descCtrl = TextEditingController(text: editar?.descricao ?? '');
     final valorCtrl = TextEditingController(text: editar != null ? editar.valor.toStringAsFixed(2).replaceAll('.', ',') : '');
     String tipo = editar?.tipo ?? tipoPadrao;
     String categoria = editar?.categoria ?? 'Outros';
+    if (!categorias.contains(categoria)) categoria = 'Outros';
     String pagamento = editar?.pagamento ?? 'dinheiro';
+    if (!pagamentos.contains(pagamento)) pagamento = 'dinheiro';
     DateTime data = editar != null ? (DateTime.tryParse(editar.data) ?? DateTime.now()) : DateTime.now();
+    String erro = '';
 
-    showModalBottomSheet(context: context, isScrollControlled: true, builder: (ctx) {
-      return StatefulBuilder(builder: (ctx, setM) {
-        return Padding(
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setM) => Padding(
           padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom, left: 16, right: 16, top: 16),
-          child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Text(editar == null ? 'Novo lançamento' : 'Editar lançamento', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 12),
-            TextField(controller: descCtrl, decoration: const InputDecoration(labelText: 'Descrição - ex: Almoço 35 #viagem', border: OutlineInputBorder())),
-            const SizedBox(height: 10),
-            TextField(controller: valorCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Valor', border: OutlineInputBorder(), prefixText: 'R\$ ')),
-            const SizedBox(height: 10),
-            Row(children: [
-              Expanded(child: SegmentedButton<String>(segments: const [ButtonSegment(value: 'entrada', label: Text('Entrada')), ButtonSegment(value: 'gasto', label: Text('Gasto'))], selected: {tipo}, onSelectionChanged: (s) => setM(() => tipo = s.first))),
-            ]),
-            const SizedBox(height: 10),
-            DropdownButtonFormField<String>(value: categorias.contains(categoria) ? categoria : 'Outros', decoration: const InputDecoration(labelText: 'Categoria', border: OutlineInputBorder()), items: categorias.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(), onChanged: (v) => setM(() => categoria = v ?? 'Outros')),
-            const SizedBox(height: 10),
-            DropdownButtonFormField<String>(value: pagamento, decoration: const InputDecoration(labelText: 'Pagamento', border: OutlineInputBorder()), items: pagamentos.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(), onChanged: (v) => setM(() => pagamento = v ?? 'dinheiro')),
-            const SizedBox(height: 10),
-            ListTile(title: Text('Data: ${fmtData(data.toIso8601String())}'), trailing: const Icon(Icons.calendar_today), onTap: () async { final p = await showDatePicker(context: ctx, initialDate: data, firstDate: DateTime(2020), lastDate: DateTime(2030)); if (p != null) setM(() => data = DateTime(p.year, p.month, p.day, data.hour, data.minute)); }),
-            const SizedBox(height: 10),
-            ElevatedButton(onPressed: () {
-              final valor = double.tryParse(valorCtrl.text.replaceAll('R\$','').replaceAll('.','').replaceAll(',','.').trim()) ?? 0;
-              if (descCtrl.text.trim().isEmpty || valor <= 0) return;
-              var desc = descCtrl.text.trim();
-              // Suporte a #categoria no texto, igual no Telegram
-              final reg = RegExp(r'#(\w+)');
-              final m = reg.firstMatch(desc);
-              if (m != null) { final tag = m.group(1)!.toLowerCase(); final achada = categorias.firstWhere((c) => c.toLowerCase().startsWith(tag), orElse: () => categoria); categoria = achada; desc = desc.replaceAll(reg, '').trim(); }
-              final novo = Lancamento(descricao: desc, valor: valor, tipo: tipo, categoria: categoria, pagamento: pagamento, data: data.toIso8601String());
-              setState(() { if (editar != null) { final i = todos.indexOf(editar); todos[i] = novo; } else { todos.add(novo); } });
-              _salvar(); Navigator.pop(ctx);
-            }, child: Text(editar == null ? 'Salvar' : 'Salvar edição')),
-            const SizedBox(height: 20),
-          ])),
-        );
-      });
-    });
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(editar == null ? 'Novo lançamento' : 'Editar', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 12),
+                TextField(controller: descCtrl, decoration: const InputDecoration(labelText: 'Descrição', border: OutlineInputBorder())),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: valorCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Valor', border: OutlineInputBorder(), prefixText: 'R\$ '),
+                ),
+                const SizedBox(height: 10),
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(value: 'entrada', label: Text('💰 Entrada')),
+                    ButtonSegment(value: 'gasto', label: Text('💸 Gasto')),
+                  ],
+                  selected: {tipo},
+                  onSelectionChanged: (s) => setM(() => tipo = s.first),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: categoria,
+                  decoration: const InputDecoration(labelText: 'Categoria', border: OutlineInputBorder()),
+                  items: categorias.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
+                  onChanged: (v) => setM(() => categoria = v ?? 'Outros'),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: pagamento,
+                  decoration: const InputDecoration(labelText: 'Forma de pagamento', border: OutlineInputBorder()),
+                  items: pagamentos.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
+                  onChanged: (v) => setM(() => pagamento = v ?? 'dinheiro'),
+                ),
+                const SizedBox(height: 10),
+                ListTile(
+                  title: Text('Data: ${fmtD(data.toIso8601String())}'),
+                  trailing: const Icon(Icons.calendar_today),
+                  onTap: () async {
+                    final p = await showDatePicker(context: ctx, initialDate: data, firstDate: DateTime(2020), lastDate: DateTime(2035));
+                    if (p != null) setM(() => data = p);
+                  },
+                ),
+                if (erro.isNotEmpty) Text(erro, style: const TextStyle(color: Colors.red)),
+                ElevatedButton(
+                  onPressed: () {
+                    final valor = _lerValor(valorCtrl.text);
+                    if (descCtrl.text.trim().isEmpty || valor == null || valor <= 0) {
+                      setM(() => erro = 'Preencha a descrição e um valor maior que zero');
+                      return;
+                    }
+                    final novo = Lancamento(
+                      descricao: descCtrl.text.trim(),
+                      valor: valor,
+                      tipo: tipo,
+                      categoria: categoria,
+                      pagamento: pagamento,
+                      data: data.toIso8601String(),
+                      fixaId: editar?.fixaId,
+                      pendente: false,
+                    );
+                    setState(() {
+                      if (editar != null) {
+                        final i = todos.indexOf(editar);
+                        if (i >= 0) {
+                          todos[i] = novo;
+                        } else {
+                          todos.add(novo);
+                        }
+                        // despesa fixa com valor variável: o novo valor vira a base do próximo mês
+                        final f = _fixaPorId(editar.fixaId);
+                        if (f != null && !f.valorFixo) f.valor = valor;
+                      } else {
+                        todos.add(novo);
+                      }
+                    });
+                    _salvar();
+                    Navigator.pop(ctx);
+                    if (tipo == 'gasto') {
+                      final aviso = _msgLimite(categoria, data);
+                      if (aviso != null) _aviso(aviso);
+                    }
+                  },
+                  child: const Text('Salvar'),
+                ),
+                const SizedBox(height: 20),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
+
+  void _excluir(Lancamento e) {
+    final i = todos.indexOf(e);
+    if (i < 0) return;
+    setState(() => todos.removeAt(i));
+    _salvar();
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text('"${e.descricao}" excluído'),
+      action: SnackBarAction(
+        label: 'Desfazer',
+        onPressed: () {
+          setState(() => todos.insert(i > todos.length ? todos.length : i, e));
+          _salvar();
+        },
+      ),
+    ));
+  }
+
+  // ---------- FORMULÁRIO DE DESPESA FIXA ----------
+
+  void _abrirFormFixa({DespesaFixa? editar}) {
+    final descCtrl = TextEditingController(text: editar?.descricao ?? '');
+    final valorCtrl = TextEditingController(text: editar != null ? editar.valor.toStringAsFixed(2).replaceAll('.', ',') : '');
+    String categoria = editar?.categoria ?? 'Casa';
+    if (!categoriasGasto.contains(categoria)) categoria = 'Outros';
+    String pagamento = editar?.pagamento ?? 'dinheiro';
+    if (!pagamentos.contains(pagamento)) pagamento = 'dinheiro';
+    int dia = editar?.dia ?? DateTime.now().day;
+    if (dia < 1 || dia > 31) dia = 1;
+    bool valorFixo = editar?.valorFixo ?? true;
+    bool ativa = editar?.ativa ?? true;
+    String erro = '';
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setM) => Padding(
+          padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom, left: 16, right: 16, top: 16),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(editar == null ? 'Nova despesa fixa' : 'Editar despesa fixa', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 12),
+                TextField(controller: descCtrl, decoration: const InputDecoration(labelText: 'Descrição (ex: Aluguel)', border: OutlineInputBorder())),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: valorCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: InputDecoration(labelText: valorFixo ? 'Valor' : 'Valor estimado', border: const OutlineInputBorder(), prefixText: 'R\$ '),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: categoria,
+                  decoration: const InputDecoration(labelText: 'Categoria', border: OutlineInputBorder()),
+                  items: categoriasGasto.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
+                  onChanged: (v) => setM(() => categoria = v ?? 'Outros'),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: pagamento,
+                  decoration: const InputDecoration(labelText: 'Forma de pagamento', border: OutlineInputBorder()),
+                  items: pagamentos.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
+                  onChanged: (v) => setM(() => pagamento = v ?? 'dinheiro'),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<int>(
+                  value: dia,
+                  decoration: const InputDecoration(labelText: 'Dia do mês que vence', border: OutlineInputBorder()),
+                  items: List.generate(31, (i) => DropdownMenuItem<int>(value: i + 1, child: Text('${i + 1}'))),
+                  onChanged: (v) => setM(() => dia = v ?? 1),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Valor fixo todo mês'),
+                  subtitle: Text(valorFixo
+                      ? 'Sempre o mesmo valor (ex: aluguel).'
+                      : 'Todo mês vem com o último valor e marcado para você confirmar ou mudar (ex: luz, água).'),
+                  value: valorFixo,
+                  onChanged: (v) => setM(() => valorFixo = v),
+                ),
+                if (editar != null)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Ativa'),
+                    subtitle: const Text('Desligue para pausar, sem apagar.'),
+                    value: ativa,
+                    onChanged: (v) => setM(() => ativa = v),
+                  ),
+                if (erro.isNotEmpty) Text(erro, style: const TextStyle(color: Colors.red)),
+                ElevatedButton(
+                  onPressed: () {
+                    final valor = _lerValor(valorCtrl.text);
+                    if (descCtrl.text.trim().isEmpty || valor == null || valor <= 0) {
+                      setM(() => erro = 'Preencha a descrição e um valor maior que zero');
+                      return;
+                    }
+                    setState(() {
+                      if (editar != null) {
+                        final antigo = editar.valor;
+                        final reativou = !editar.ativa && ativa;
+                        editar.descricao = descCtrl.text.trim();
+                        editar.valor = valor;
+                        editar.categoria = categoria;
+                        editar.pagamento = pagamento;
+                        editar.dia = dia;
+                        editar.valorFixo = valorFixo;
+                        editar.ativa = ativa;
+                        if (reativou) editar.inicio = _chaveMes(DateTime.now());
+                        // atualiza o lançamento deste mês se ele ainda não foi mexido
+                        final mesAgora = _chaveMes(DateTime.now());
+                        for (final l in todos) {
+                          if (l.fixaId == editar.id && (l.pendente || l.valor == antigo) && _chaveMes(DateTime.tryParse(l.data) ?? DateTime(2000)) == mesAgora) {
+                            l.valor = valor;
+                          }
+                        }
+                      } else {
+                        fixas.add(DespesaFixa(
+                          id: DateTime.now().millisecondsSinceEpoch.toString(),
+                          descricao: descCtrl.text.trim(),
+                          valor: valor,
+                          categoria: categoria,
+                          pagamento: pagamento,
+                          dia: dia,
+                          valorFixo: valorFixo,
+                          ativa: true,
+                          inicio: _chaveMes(DateTime.now()),
+                        ));
+                      }
+                      _gerarFixas();
+                    });
+                    _salvar();
+                    Navigator.pop(ctx);
+                  },
+                  child: const Text('Salvar'),
+                ),
+                const SizedBox(height: 20),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _excluirFixa(DespesaFixa f) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Excluir despesa fixa?'),
+        content: Text('"${f.descricao}" não será mais lançada nos próximos meses. Os lançamentos que já foram feitos continuam.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Excluir')),
+        ],
+      ),
+    );
+    if (ok == true) {
+      setState(() => fixas.remove(f));
+      _salvar();
+    }
+  }
+
+  // ---------- LIMITES POR CATEGORIA ----------
+
+  void _abrirLimites() {
+    final ctrls = <String, TextEditingController>{};
+    for (final c in categoriasGasto) {
+      final l = limites[c] ?? 0;
+      ctrls[c] = TextEditingController(text: l > 0 ? l.toStringAsFixed(2).replaceAll('.', ',') : '');
+    }
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom, left: 16, right: 16, top: 16),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('Limite por categoria (por mês)', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 4),
+              const Text('Deixe vazio para não ter limite. Você recebe um aviso ao chegar em 80% e quando passar.'),
+              const SizedBox(height: 12),
+              ...categoriasGasto.map((c) => Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: TextField(
+                      controller: ctrls[c],
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: InputDecoration(labelText: c, border: const OutlineInputBorder(), prefixText: 'R\$ ', hintText: 'sem limite'),
+                    ),
+                  )),
+              ElevatedButton(
+                onPressed: () {
+                  setState(() {
+                    for (final c in categoriasGasto) {
+                      final v = _lerValor(ctrls[c]!.text);
+                      if (v != null && v > 0) {
+                        limites[c] = v;
+                      } else {
+                        limites.remove(c);
+                      }
+                    }
+                  });
+                  _salvarLimites();
+                  Navigator.pop(ctx);
+                },
+                child: const Text('Salvar limites'),
+              ),
+              const SizedBox(height: 20),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---------- IMPORTAR CSV ----------
 
   Future<void> _importarCSV() async {
     try {
-      final r = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['csv','txt']);
-      if (r == null || r.files.single.path == null) return;
-      final texto = await File(r.files.single.path!).readAsString();
+      final r = await FilePicker.platform.pickFiles(type: FileType.any, withData: true);
+      if (r == null || r.files.isEmpty) return;
+      if (!mounted) return;
+      final file = r.files.single;
+      if (file.bytes == null) {
+        _aviso('Não consegui ler esse arquivo. Tenta mandar como .csv ou .txt');
+        return;
+      }
+      var texto = utf8.decode(file.bytes!, allowMalformed: true);
+      if (texto.startsWith('\uFEFF')) texto = texto.substring(1);
+      final linhas = const LineSplitter().convert(texto).map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
+      if (linhas.isEmpty) {
+        _aviso('O arquivo está vazio');
+        return;
+      }
+      final primeira = _semAcento(linhas.first.toLowerCase());
+      final temCabecalho = primeira.contains('descricao') && primeira.contains('valor');
+      final delim = linhas.any((l) => l.contains(';')) ? ';' : ',';
       int importados = 0;
-      for (final linha in const LineSplitter().convert(texto)) {
-        if (linha.trim().isEmpty) continue;
-        final p = linha.split(';').length > 1 ? linha.split(';') : linha.split(',');
-        if (p.length < 2) continue;
-        if (p[0].toLowerCase().contains('descricao')) continue;
-        final desc = p[0].trim();
-        final valor = double.tryParse(p[1].trim().replaceAll('R\$','').replaceAll('.','').replaceAll(',','.')) ?? 0;
-        if (valor == 0) continue;
-        String tipo = 'gasto';
-        if (p.length > 2 && (p[2].toLowerCase().contains('entrada') || p[2].toLowerCase().contains('income') || p[2].toLowerCase().contains('receita'))) tipo = 'entrada';
-        String cat = p.length > 3 ? p[3].trim() : 'Outros';
-        String data = DateTime.now().toIso8601String();
-        if (p.length > 4) { final d = DateTime.tryParse(p[4].trim()); if (d != null) data = d.toIso8601String(); }
-        todos.add(Lancamento(descricao: desc, valor: valor.abs(), tipo: tipo, categoria: cat.isEmpty ? 'Outros' : cat, pagamento: 'dinheiro', data: data));
+      int repetidos = 0;
+      int ignorados = 0;
+
+      for (var i = 0; i < linhas.length; i++) {
+        if (i == 0 && temCabecalho) continue;
+        final linha = linhas[i];
+        Lancamento? novo;
+
+        // formato: descricao,valor,tipo,categoria,data
+        final partes = linha.split(delim).map((p) => p.replaceAll('"', '').trim()).toList();
+        final estruturada = temCabecalho || delim == ';' || partes.length >= 4;
+        if (estruturada && partes.length >= 2) {
+          final valorBruto = _lerValor(partes[1]);
+          if (valorBruto != null && valorBruto != 0 && partes[0].isNotEmpty) {
+            final tipoTxt = partes.length > 2 ? _semAcento(partes[2].toLowerCase()) : '';
+            final ehEntrada = tipoTxt.contains('entrada') || tipoTxt.contains('receita') || tipoTxt.contains('income');
+            String cat = (partes.length > 3 && partes[3].isNotEmpty) ? partes[3] : 'Outros';
+            for (final c in categorias) {
+              if (_semAcento(c.toLowerCase()) == _semAcento(cat.toLowerCase())) {
+                cat = c;
+                break;
+              }
+            }
+            final d = partes.length > 4 ? _lerData(partes[4]) : null;
+            novo = Lancamento(
+              descricao: partes[0],
+              valor: valorBruto.abs(),
+              tipo: ehEntrada ? 'entrada' : 'gasto',
+              categoria: cat,
+              pagamento: 'dinheiro',
+              data: (d ?? DateTime.now()).toIso8601String(),
+            );
+          }
+        }
+
+        // se não for no formato de colunas, tenta entender como frase (ex: "almoço 35 cartão")
+        novo ??= _interpretar(linha);
+        if (novo == null) {
+          ignorados++;
+          continue;
+        }
+        final nv = novo;
+        final jaExiste = todos.any((e) => e.descricao == nv.descricao && e.valor == nv.valor && e.tipo == nv.tipo && fmtD(e.data) == fmtD(nv.data));
+        if (jaExiste) {
+          repetidos++;
+          continue;
+        }
+        todos.add(nv);
         importados++;
       }
-      setState(() {}); _salvar();
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$importados lançamentos importados!')));
-    } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro ao importar: $e'))); }
+
+      setState(() {});
+      _salvar();
+      if (importados == 0 && repetidos == 0) {
+        _aviso('Não entendi esse arquivo. Manda print das 3 primeiras linhas');
+      } else {
+        var msg = '$importados importados';
+        if (repetidos > 0) msg += ', $repetidos repetidos ignorados';
+        if (ignorados > 0) msg += ', $ignorados linhas não entendidas';
+        _aviso(msg);
+      }
+    } catch (e) {
+      if (mounted) _aviso('Erro: $e');
+    }
   }
 
-  Map<String,double> get porCategoria {
-    final m = <String,double>{};
-    for (final e in filtrados.where((x) => x.tipo == 'gasto')) { m[e.categoria] = (m[e.categoria] ?? 0) + e.valor; }
-    return m;
-  }
+  // =====================================================
+  //  TELA
+  // =====================================================
 
   @override
   Widget build(BuildContext context) {
-    final maxCat = porCategoria.values.isEmpty ? 1 : porCategoria.values.reduce((a,b) => a > b ? a : b);
+    final tecladoAberto = MediaQuery.of(context).viewInsets.bottom > 0;
+    final agora = DateTime.now();
+    final mesReal = DateTime(agora.year, agora.month, 1);
+    final mesAnterior = DateTime(mesAtual.year, mesAtual.month - 1, 1);
+    final antEntr = soma(filtradosMes(mesAnterior), 'entrada');
+    final antGas = soma(filtradosMes(mesAnterior), 'gasto');
+    final atualEntr = soma(filtradosMes(mesAtual), 'entrada');
+    final atualGas = soma(filtradosMes(mesAtual), 'gasto');
+    final saldoTotal = soma(todos, 'entrada') - soma(todos, 'gasto');
+    final alertasReal = _alertas(mesReal);
+    final alertasMes = _alertas(mesAtual);
+    final lista = filtrados;
+    final gastosCat = porCategoria;
+    final maxCat = gastosCat.values.isEmpty ? 1.0 : gastosCat.values.reduce((a, b) => a > b ? a : b);
+    final catsResumo = <String>{...gastosCat.keys, ...limites.keys.where((k) => (limites[k] ?? 0) > 0)}.toList()
+      ..sort((a, b) => _gastoCat(b, mesAtual).compareTo(_gastoCat(a, mesAtual)));
+    final totalFixas = fixas.where((f) => f.ativa).fold<double>(0, (s, f) => s + f.valor);
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Meu Orçamento'), actions: [IconButton(icon: const Icon(Icons.delete_forever), onPressed: () async { final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Apagar tudo do mês?'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Não')), TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Sim'))])); if (ok == true) { setState(() { todos.removeWhere((e) { final d = DateTime.tryParse(e.data) ?? DateTime.now(); return d.year == mesAtual.year && d.month == mesAtual.month; }); }); _salvar(); } })]),
-      body: Column(children: [
-        Container(margin: const EdgeInsets.all(12), padding: const EdgeInsets.all(16), decoration: BoxDecoration(color: Colors.deepPurple.shade50, borderRadius: BorderRadius.circular(16)), child: Column(children: [
-          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [IconButton(icon: const Icon(Icons.chevron_left), onPressed: () => setState(() => mesAtual = DateTime(mesAtual.year, mesAtual.month - 1, 1))), Text(nomeMes(mesAtual), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)), IconButton(icon: const Icon(Icons.chevron_right), onPressed: () => setState(() => mesAtual = DateTime(mesAtual.year, mesAtual.month + 1, 1)))]),
-          Text('Saldo total: ${fmtValor(saldoTotal)}', style: const TextStyle(fontSize: 16)),
-          Text('Saldo do mês: ${fmtValor(saldoMes)}', style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: saldoMes < 0 ? Colors.red : Colors.green)),
-          const SizedBox(height: 8),
-          Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [Text('Entradas\n${fmtValor(totalEntradas)}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.green)), Text('Gastos\n${fmtValor(totalGastos)}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.red))]),
-        ])),
-        Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Row(children: [
-          Expanded(child: ElevatedButton.icon(onPressed: _importarCSV, icon: const Icon(Icons.upload_file), label: const Text('Importar CSV do Telegram'))),
-          const SizedBox(width: 8),
-          Expanded(child: ElevatedButton.icon(onPressed: () => _abrirForm(tipoPadrao: 'entrada'), icon: const Icon(Icons.add), label: const Text('💰 Entrada'))),
-          const SizedBox(width: 8),
-          Expanded(child: ElevatedButton.icon(onPressed: () => _abrirForm(tipoPadrao: 'gasto'), icon: const Icon(Icons.remove), label: const Text('💸 Gasto'))),
-        ])),
-        Padding(padding: const EdgeInsets.all(12), child: TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Buscar...', border: OutlineInputBorder()), onChanged: (v) => setState(() => busca = v))),
-        Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Row(children: [FilterChip(label: const Text('Todos'), selected: filtroTipo == 'todos', onSelected: (_) => setState(() => filtroTipo = 'todos')), const SizedBox(width: 6), FilterChip(label: const Text('Entradas'), selected: filtroTipo == 'entrada', onSelected: (_) => setState(() => filtroTipo = 'entrada')), const SizedBox(width: 6), FilterChip(label: const Text('Gastos'), selected: filtroTipo == 'gasto', onSelected: (_) => setState(() => filtroTipo = 'gasto'))])),
-        if (porCategoria.isNotEmpty) Container(margin: const EdgeInsets.all(12), padding: const EdgeInsets.all(12), decoration: BoxDecoration(border: Border.all(color: Colors.grey.shade300), borderRadius: BorderRadius.circular(12)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Gastos por categoria', style: TextStyle(fontWeight: FontWeight.bold)), const SizedBox(height: 8), ...porCategoria.entries.map((e) => Padding(padding: const EdgeInsets.only(bottom: 6), child: Row(children: [SizedBox(width: 110, child: Text(e.key)), Expanded(child: LinearProgressIndicator(value: e.value / maxCat, minHeight: 10)), const SizedBox(width: 8), Text(fmtValor(e.value))])))])),
-        const Padding(padding: EdgeInsets.symmetric(horizontal: 12), child: Align(alignment: Alignment.centerLeft, child: Text('Lançamentos', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)))),
-        Expanded(child: filtrados.isEmpty ? const Center(child: Text('Nenhum lançamento neste mês')) : ListView.builder(itemCount: filtrados.length, itemBuilder: (_, i) { final e = filtrados[i]; return ListTile(title: Text(e.descricao), subtitle: Text('${e.pagamento} • ${e.categoria}\n${fmtData(e.data)}'), isThreeLine: true, trailing: Row(mainAxisSize: MainAxisSize.min, children: [Text(fmtValor(e.valor), style: TextStyle(color: e.tipo == 'entrada' ? Colors.green : Colors.red, fontWeight: FontWeight.bold)), IconButton(icon: const Icon(Icons.edit, size: 20), onPressed: () => _abrirForm(editar: e)), IconButton(icon: const Icon(Icons.delete, size: 20, color: Colors.red), onPressed: () { setState(() => todos.remove(e)); _salvar(); })]), onTap: () => _abrirForm(editar: e)); })),
-      ]),
-      floatingActionButton: FloatingActionButton(onPressed: () => _abrirForm(), child: const Icon(Icons.add)),
+      appBar: AppBar(
+        title: const Text('Meu Orçamento'),
+        actions: [
+          IconButton(
+            icon: Icon(widget.noturno ? Icons.light_mode : Icons.dark_mode),
+            onPressed: () => widget.onTema(!widget.noturno),
+          ),
+          IconButton(icon: const Icon(Icons.upload_file), tooltip: 'Importar CSV', onPressed: _importarCSV),
+        ],
+      ),
+      body: Column(
+        children: [
+          // SELETOR DE MODO - ASSISTENTE / APLICATIVO
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: SegmentedButton<int>(
+              segments: const [
+                ButtonSegment(value: 0, icon: Icon(Icons.smart_toy), label: Text('Assistente')),
+                ButtonSegment(value: 1, icon: Icon(Icons.apps), label: Text('Aplicativo')),
+              ],
+              selected: {modo},
+              onSelectionChanged: (s) => setState(() => modo = s.first),
+            ),
+          ),
+          if (modo == 0) ...[
+            // ===== MODO ASSISTENTE =====
+            if (!tecladoAberto)
+              Container(
+                margin: const EdgeInsets.symmetric(horizontal: 12),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(color: Theme.of(context).colorScheme.primaryContainer, borderRadius: BorderRadius.circular(16)),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    Text('Saldo\n${fmtV(saldoTotal)}', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold)),
+                    Text('Mês\n${fmtV(soma(filtradosMes(mesReal), 'entrada') - soma(filtradosMes(mesReal), 'gasto'))}', textAlign: TextAlign.center),
+                    Text('Gastos\n${fmtV(soma(filtradosMes(mesReal), 'gasto'))}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.red)),
+                  ],
+                ),
+              ),
+            if (!tecladoAberto && alertasReal.isNotEmpty) _cardAlertas(alertasReal),
+            Expanded(
+              child: ListView.builder(
+                controller: chatCtrl,
+                padding: const EdgeInsets.all(12),
+                itemCount: conversa.length,
+                itemBuilder: (_, i) {
+                  final msg = conversa[i];
+                  final souEu = msg.startsWith('🧑');
+                  return Align(
+                    alignment: souEu ? Alignment.centerRight : Alignment.centerLeft,
+                    child: Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(color: souEu ? Colors.deepPurple : Colors.grey.shade200, borderRadius: BorderRadius.circular(16)),
+                      child: Text(msg, style: TextStyle(color: souEu ? Colors.white : Colors.black)),
+                    ),
+                  );
+                },
+              ),
+            ),
+            if (!tecladoAberto)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Wrap(
+                  spacing: 6,
+                  children: ['almoço 35 cartão', 'mercado 150 dinheiro', 'recebi salário 3000', 'uber 25 ontem cartão']
+                      .map((s) => ActionChip(label: Text(s), onPressed: () => _lancarNatural(s)))
+                      .toList(),
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: textoCtrl,
+                      decoration: const InputDecoration(hintText: 'Escreva como fala... Ex: almoço 35', border: OutlineInputBorder()),
+                      onSubmitted: _lancarNatural,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filled(icon: const Icon(Icons.send), onPressed: () => _lancarNatural(textoCtrl.text)),
+                ],
+              ),
+            ),
+          ] else ...[
+            // ===== MODO APLICATIVO =====
+            if (!tecladoAberto) ...[
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    IconButton(icon: const Icon(Icons.chevron_left), onPressed: () => setState(() => mesAtual = DateTime(mesAtual.year, mesAtual.month - 1, 1))),
+                    Text(nomeMes(mesAtual), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                    IconButton(icon: const Icon(Icons.chevron_right), onPressed: () => setState(() => mesAtual = DateTime(mesAtual.year, mesAtual.month + 1, 1))),
+                  ],
+                ),
+              ),
+              const Text('Saldo do mês', style: TextStyle(fontSize: 12)),
+              Text(
+                fmtV(atualEntr - atualGas),
+                style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: (atualEntr - atualGas) < 0 ? Colors.red : Colors.green),
+              ),
+              Text('Saldo total: ${fmtV(saldoTotal)}', style: const TextStyle(fontSize: 12)),
+              const SizedBox(height: 4),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  Text('Entradas\n${fmtV(atualEntr)}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.green)),
+                  Text('Gastos\n${fmtV(atualGas)}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.red)),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Row(
+                  children: [
+                    Expanded(child: ElevatedButton.icon(onPressed: () => _abrirForm(tipoPadrao: 'entrada'), icon: const Icon(Icons.add), label: const Text('Entrada'))),
+                    const SizedBox(width: 8),
+                    Expanded(child: ElevatedButton.icon(onPressed: () => _abrirForm(tipoPadrao: 'gasto'), icon: const Icon(Icons.remove), label: const Text('Gasto'))),
+                  ],
+                ),
+              ),
+              if (alertasMes.isNotEmpty)
+                InkWell(
+                  onTap: () => tabCtrl.animateTo(1),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    child: Text('⚠️ ${alertasMes.length} aviso(s) - toque para ver', style: TextStyle(color: Colors.orange.shade800, fontWeight: FontWeight.bold, fontSize: 13)),
+                  ),
+                ),
+            ],
+            TabBar(
+              controller: tabCtrl,
+              isScrollable: true,
+              tabs: const [Tab(text: 'Lançamentos'), Tab(text: 'Resumos'), Tab(text: 'Comparar'), Tab(text: 'Fixas')],
+            ),
+            Expanded(
+              child: TabBarView(
+                controller: tabCtrl,
+                children: [
+                  // ---------- ABA LANÇAMENTOS ----------
+                  Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: TextField(
+                          decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Buscar...', border: OutlineInputBorder()),
+                          onChanged: (v) => setState(() => busca = v),
+                        ),
+                      ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          FilterChip(label: const Text('Todos'), selected: filtroTipo == 'todos', onSelected: (_) => setState(() => filtroTipo = 'todos')),
+                          const SizedBox(width: 6),
+                          FilterChip(label: const Text('Entradas'), selected: filtroTipo == 'entrada', onSelected: (_) => setState(() => filtroTipo = 'entrada')),
+                          const SizedBox(width: 6),
+                          FilterChip(label: const Text('Gastos'), selected: filtroTipo == 'gasto', onSelected: (_) => setState(() => filtroTipo = 'gasto')),
+                        ],
+                      ),
+                      Expanded(
+                        child: lista.isEmpty
+                            ? const Center(child: Text('Nenhum lançamento neste mês'))
+                            : ListView.builder(
+                                padding: const EdgeInsets.only(bottom: 80),
+                                itemCount: lista.length,
+                                itemBuilder: (_, i) {
+                                  final e = lista[i];
+                                  final marca = e.fixaId != null ? '🔁 ' : '';
+                                  final confirmar = e.pendente ? '  ⚠️ confirmar valor' : '';
+                                  return ListTile(
+                                    title: Text(e.descricao),
+                                    subtitle: Text('$marca${e.pagamento} • ${e.categoria}\n${fmtD(e.data)}$confirmar'),
+                                    isThreeLine: true,
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(fmtV(e.valor), style: TextStyle(color: e.tipo == 'entrada' ? Colors.green : Colors.red, fontWeight: FontWeight.bold)),
+                                        if (e.pendente)
+                                          IconButton(
+                                            icon: const Icon(Icons.check_circle_outline, size: 22, color: Colors.orange),
+                                            tooltip: 'Confirmar valor',
+                                            visualDensity: VisualDensity.compact,
+                                            onPressed: () {
+                                              setState(() => e.pendente = false);
+                                              _salvar();
+                                            },
+                                          ),
+                                        IconButton(
+                                          icon: const Icon(Icons.delete, size: 20, color: Colors.red),
+                                          visualDensity: VisualDensity.compact,
+                                          onPressed: () => _excluir(e),
+                                        ),
+                                      ],
+                                    ),
+                                    onTap: () => _abrirForm(editar: e),
+                                  );
+                                },
+                              ),
+                      ),
+                    ],
+                  ),
+
+                  // ---------- ABA RESUMOS ----------
+                  SingleChildScrollView(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (alertasMes.isNotEmpty) _cardAlertas(alertasMes, max: 10, margem: const EdgeInsets.only(bottom: 12)),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text('📊 Gastos por categoria - ${nomeMes(mesAtual)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                            ),
+                            TextButton.icon(onPressed: _abrirLimites, icon: const Icon(Icons.flag, size: 18), label: const Text('Limites')),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        if (catsResumo.isEmpty) const Text('Sem gastos neste mês'),
+                        ...catsResumo.map((c) {
+                          final gasto = _gastoCat(c, mesAtual);
+                          final lim = limites[c] ?? 0;
+                          final temLim = lim > 0;
+                          final pct = temLim ? gasto / lim : 0.0;
+                          Color cor = Theme.of(context).colorScheme.primary;
+                          if (temLim && pct >= 1) {
+                            cor = Colors.red;
+                          } else if (temLim && pct >= 0.8) {
+                            cor = Colors.orange;
+                          }
+                          final valorBarra = temLim ? (pct > 1 ? 1.0 : pct) : (gasto / maxCat);
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(c),
+                                    Text(temLim ? '${fmtV(gasto)} de ${fmtV(lim)}' : fmtV(gasto)),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                LinearProgressIndicator(value: valorBarra, minHeight: 14, borderRadius: BorderRadius.circular(8), color: cor),
+                                if (temLim && pct >= 0.8)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 2),
+                                    child: Text(
+                                      pct >= 1 ? '🚨 Passou do limite' : '⚠️ Perto do limite (${(pct * 100).round()}%)',
+                                      style: TextStyle(color: cor, fontSize: 12),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          );
+                        }),
+                        const SizedBox(height: 16),
+                        const Text('💳 Por forma de pagamento', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                        ...porPagamento.entries.map((e) => ListTile(
+                              title: Text(e.key),
+                              trailing: Text(fmtV(e.value), style: const TextStyle(fontWeight: FontWeight.bold)),
+                            )),
+                        const SizedBox(height: 60),
+                      ],
+                    ),
+                  ),
+
+                  // ---------- ABA COMPARAR ----------
+                  SingleChildScrollView(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      children: [
+                        Text('Comparando ${nomeMes(mesAnterior)} x ${nomeMes(mesAtual)}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                        const SizedBox(height: 12),
+                        Card(child: ListTile(title: const Text('Entradas'), subtitle: Text('Mês passado: ${fmtV(antEntr)}'), trailing: Text(fmtV(atualEntr), style: const TextStyle(fontWeight: FontWeight.bold)))),
+                        Card(child: ListTile(title: const Text('Gastos'), subtitle: Text('Mês passado: ${fmtV(antGas)}'), trailing: Text(fmtV(atualGas), style: const TextStyle(fontWeight: FontWeight.bold)))),
+                        Card(child: ListTile(title: const Text('Saldo'), subtitle: Text('Mês passado: ${fmtV(antEntr - antGas)}'), trailing: Text(fmtV(atualEntr - atualGas), style: const TextStyle(fontWeight: FontWeight.bold)))),
+                        const SizedBox(height: 12),
+                        Text(
+                          atualGas > antGas ? '⚠️ Gastou ${fmtV(atualGas - antGas)} A MAIS' : '✅ Gastou ${fmtV(antGas - atualGas)} A MENOS',
+                          style: const TextStyle(fontSize: 16),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  // ---------- ABA FIXAS ----------
+                  Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Row(
+                          children: [
+                            Expanded(child: Text('Total fixo por mês: ${fmtV(totalFixas)}', style: const TextStyle(fontWeight: FontWeight.bold))),
+                            ElevatedButton.icon(onPressed: () => _abrirFormFixa(), icon: const Icon(Icons.add), label: const Text('Nova')),
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        child: fixas.isEmpty
+                            ? const Center(
+                                child: Padding(
+                                  padding: EdgeInsets.all(24),
+                                  child: Text(
+                                    'Nenhuma despesa fixa ainda.\nToque em "Nova" para cadastrar aluguel, internet, escola...',
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ),
+                              )
+                            : ListView.builder(
+                                padding: const EdgeInsets.only(bottom: 80),
+                                itemCount: fixas.length,
+                                itemBuilder: (_, i) {
+                                  final f = fixas[i];
+                                  final infoValor = f.valorFixo ? 'valor fixo' : 'valor muda todo mês';
+                                  final pausada = f.ativa ? '' : ' • ⏸ pausada';
+                                  return ListTile(
+                                    title: Text(f.descricao, style: TextStyle(color: f.ativa ? null : Colors.grey)),
+                                    subtitle: Text('Todo dia ${f.dia} • ${f.categoria}\n$infoValor$pausada'),
+                                    isThreeLine: true,
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(fmtV(f.valor), style: const TextStyle(fontWeight: FontWeight.bold)),
+                                        IconButton(
+                                          icon: const Icon(Icons.delete, size: 20, color: Colors.red),
+                                          visualDensity: VisualDensity.compact,
+                                          onPressed: () => _excluirFixa(f),
+                                        ),
+                                      ],
+                                    ),
+                                    onTap: () => _abrirFormFixa(editar: f),
+                                  );
+                                },
+                              ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+      floatingActionButton: modo == 1 && !tecladoAberto
+          ? FloatingActionButton(onPressed: () => _abrirForm(), child: const Icon(Icons.add))
+          : null,
     );
   }
 }
