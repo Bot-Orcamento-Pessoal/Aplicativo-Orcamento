@@ -79,12 +79,13 @@ String _chaveMes(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}
 class Lancamento {
   String descricao;
   double valor;
-  String tipo;
+  String tipo; // 'gasto' ou 'entrada'
   String categoria;
   String pagamento;
   String data;
-  String? fixaId; // se veio de uma despesa fixa
+  String? fixaId; // se veio de uma despesa/entrada fixa
   bool pendente; // true = valor estimado, falta confirmar
+  bool pago; // false = despesa ainda a pagar (não desconta do saldo)
 
   Lancamento({
     required this.descricao,
@@ -95,6 +96,7 @@ class Lancamento {
     required this.data,
     this.fixaId,
     this.pendente = false,
+    this.pago = true,
   });
 
   Map<String, dynamic> toJson() => {
@@ -106,6 +108,7 @@ class Lancamento {
         'data': data,
         'fixaId': fixaId,
         'pendente': pendente,
+        'pago': pago,
       };
 
   factory Lancamento.fromJson(Map<String, dynamic> j) => Lancamento(
@@ -117,23 +120,28 @@ class Lancamento {
         data: (j['data'] ?? DateTime.now().toIso8601String()).toString(),
         fixaId: j['fixaId']?.toString(),
         pendente: j['pendente'] == true,
+        pago: j['pago'] != false,
       );
 }
 
-class DespesaFixa {
+// Despesa fixa ou entrada fixa (que se repete todo mês)
+class Fixa {
   String id;
+  String tipo; // 'gasto' ou 'entrada'
   String descricao;
   double valor;
   String categoria;
   String pagamento;
-  int dia; // dia do mês em que vence
+  int dia; // dia do mês (vencimento ou recebimento)
   bool valorFixo; // true = mesmo valor todo mês / false = muda todo mês
   bool ativa;
-  String inicio; // mês em que começou (aaaa-mm)
+  String inicio; // primeiro mês (aaaa-mm)
+  int meses; // por quantos meses (0 = sem fim)
   List<String> gerados; // meses que já foram lançados
 
-  DespesaFixa({
+  Fixa({
     required this.id,
+    required this.tipo,
     required this.descricao,
     required this.valor,
     required this.categoria,
@@ -142,11 +150,13 @@ class DespesaFixa {
     required this.valorFixo,
     required this.ativa,
     required this.inicio,
+    this.meses = 0,
     List<String>? gerados,
   }) : gerados = gerados ?? [];
 
   Map<String, dynamic> toJson() => {
         'id': id,
+        'tipo': tipo,
         'descricao': descricao,
         'valor': valor,
         'categoria': categoria,
@@ -155,11 +165,13 @@ class DespesaFixa {
         'valorFixo': valorFixo,
         'ativa': ativa,
         'inicio': inicio,
+        'meses': meses,
         'gerados': gerados,
       };
 
-  factory DespesaFixa.fromJson(Map<String, dynamic> j) => DespesaFixa(
+  factory Fixa.fromJson(Map<String, dynamic> j) => Fixa(
         id: (j['id'] ?? DateTime.now().millisecondsSinceEpoch).toString(),
+        tipo: (j['tipo'] ?? 'gasto').toString(),
         descricao: (j['descricao'] ?? '').toString(),
         valor: double.tryParse((j['valor'] ?? 0).toString()) ?? 0,
         categoria: (j['categoria'] ?? 'Outros').toString(),
@@ -168,9 +180,8 @@ class DespesaFixa {
         valorFixo: j['valorFixo'] != false,
         ativa: j['ativa'] != false,
         inicio: (j['inicio'] ?? _chaveMes(DateTime.now())).toString(),
-        gerados: (j['gerados'] is List)
-            ? (j['gerados'] as List).map((e) => e.toString()).toList()
-            : <String>[],
+        meses: int.tryParse((j['meses'] ?? 0).toString()) ?? 0,
+        gerados: (j['gerados'] is List) ? (j['gerados'] as List).map((e) => e.toString()).toList() : <String>[],
       );
 }
 
@@ -238,7 +249,7 @@ class TelaPrincipal extends StatefulWidget {
 
 class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProviderStateMixin {
   List<Lancamento> todos = [];
-  List<DespesaFixa> fixas = [];
+  List<Fixa> fixas = [];
   Map<String, double> limites = {}; // categoria -> limite mensal
   DateTime mesAtual = DateTime(DateTime.now().year, DateTime.now().month, 1);
   String busca = '';
@@ -298,7 +309,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     try {
       final s = p.getString('fixas');
       if (s != null) {
-        fixas = (jsonDecode(s) as List).map((e) => DespesaFixa.fromJson(Map<String, dynamic>.from(e))).toList();
+        fixas = (jsonDecode(s) as List).map((e) => Fixa.fromJson(Map<String, dynamic>.from(e))).toList();
       }
     } catch (_) {}
     try {
@@ -310,7 +321,10 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     } catch (_) {}
     final mudou = _gerarFixas();
     if (mudou) await _salvar();
-    if (mounted) setState(() {});
+    if (mounted) {
+      setState(() {});
+      _lembreteInicial();
+    }
   }
 
   Future<void> _salvar() async {
@@ -343,7 +357,11 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     return l;
   }
 
-  double soma(List<Lancamento> l, String t) => l.where((e) => e.tipo == t).fold<double>(0, (s, e) => s + e.valor);
+  // Só conta o que já foi pago/recebido
+  double soma(List<Lancamento> l, String t) => l.where((e) => e.tipo == t && e.pago).fold<double>(0, (s, e) => s + e.valor);
+
+  // Despesas do mês que ainda não foram pagas
+  double _aPagar(DateTime mes) => filtradosMes(mes).where((e) => e.tipo == 'gasto' && !e.pago).fold<double>(0, (s, e) => s + e.valor);
 
   String fmtV(double v) {
     final neg = v < 0;
@@ -363,10 +381,10 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     return '${m[d.month - 1]} ${d.year}';
   }
 
-  // Gastos do mês mostrado (usado nos resumos)
+  // Gastos pagos do mês mostrado (usado nos resumos)
   Map<String, double> get porCategoria {
     final m = <String, double>{};
-    for (final e in filtradosMes(mesAtual).where((x) => x.tipo == 'gasto')) {
+    for (final e in filtradosMes(mesAtual).where((x) => x.tipo == 'gasto' && x.pago)) {
       m[e.categoria] = (m[e.categoria] ?? 0) + e.valor;
     }
     return m;
@@ -374,15 +392,15 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
 
   Map<String, double> get porPagamento {
     final m = <String, double>{};
-    for (final e in filtradosMes(mesAtual).where((x) => x.tipo == 'gasto')) {
+    for (final e in filtradosMes(mesAtual).where((x) => x.tipo == 'gasto' && x.pago)) {
       m[e.pagamento] = (m[e.pagamento] ?? 0) + e.valor;
     }
     return m;
   }
 
-  // ---------- DESPESAS FIXAS ----------
+  // ---------- DESPESAS E ENTRADAS FIXAS ----------
 
-  DespesaFixa? _fixaPorId(String? id) {
+  Fixa? _fixaPorId(String? id) {
     if (id == null) return null;
     for (final f in fixas) {
       if (f.id == id) return f;
@@ -390,29 +408,40 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     return null;
   }
 
-  // Cria os lançamentos das despesas fixas que ainda não foram criados neste mês
+  bool _fixaConcluida(Fixa f) => f.meses > 0 && f.gerados.length >= f.meses;
+  bool _fixaVigente(Fixa f) => f.ativa && !_fixaConcluida(f);
+
+  // Cria os lançamentos das fixas que ainda não foram criados neste mês.
+  // Despesa fixa: nasce "a pagar" (só desconta do saldo quando você paga).
+  // Entrada fixa: entra no saldo no dia marcado.
   bool _gerarFixas() {
     bool mudou = false;
     final agora = DateTime.now();
+    final hoje = DateTime(agora.year, agora.month, agora.day);
     for (final f in fixas) {
       if (!f.ativa) continue;
       final partes = f.inicio.split('-');
       var ano = int.tryParse(partes[0]) ?? agora.year;
       var mes = partes.length > 1 ? (int.tryParse(partes[1]) ?? agora.month) : agora.month;
       while (ano < agora.year || (ano == agora.year && mes <= agora.month)) {
+        if (f.meses > 0 && f.gerados.length >= f.meses) break;
         final chave = _chaveMes(DateTime(ano, mes, 1));
         if (!f.gerados.contains(chave)) {
           final ultimoDia = DateTime(ano, mes + 1, 0).day;
           final dia = f.dia > ultimoDia ? ultimoDia : f.dia;
+          final ehEntrada = f.tipo == 'entrada';
+          // entrada só cai no saldo quando o dia chega
+          if (ehEntrada && DateTime(ano, mes, dia).isAfter(hoje)) break;
           todos.add(Lancamento(
             descricao: f.descricao,
             valor: f.valor,
-            tipo: 'gasto',
+            tipo: ehEntrada ? 'entrada' : 'gasto',
             categoria: f.categoria,
             pagamento: f.pagamento,
             data: DateTime(ano, mes, dia, 12).toIso8601String(),
             fixaId: f.id,
             pendente: !f.valorFixo,
+            pago: ehEntrada,
           ));
           f.gerados.add(chave);
           mudou = true;
@@ -427,10 +456,71 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     return mudou;
   }
 
+  // ---------- VENCIMENTOS E LEMBRETES ----------
+
+  // Despesas a pagar que vencem hoje ou já passaram do vencimento
+  List<Lancamento> _vencidasOuHoje() {
+    final agora = DateTime.now();
+    final fimHoje = DateTime(agora.year, agora.month, agora.day, 23, 59, 59);
+    final lista = todos.where((e) {
+      if (e.tipo != 'gasto' || e.pago) return false;
+      final d = DateTime.tryParse(e.data) ?? DateTime(2100);
+      return d.isBefore(fimHoje);
+    }).toList();
+    lista.sort((a, b) => a.data.compareTo(b.data));
+    return lista;
+  }
+
+  String _txtVenc(Lancamento e) {
+    final d = DateTime.tryParse(e.data) ?? DateTime.now();
+    final h = DateTime.now();
+    final ehHoje = d.year == h.year && d.month == h.month && d.day == h.day;
+    if (ehHoje) return '📅 Vence hoje: ${e.descricao} (${fmtV(e.valor)})';
+    return '❗ Atrasada desde ${fmtD(e.data)}: ${e.descricao} (${fmtV(e.valor)})';
+  }
+
+  // Ao abrir o app, avisa se tem despesa vencendo hoje ou atrasada
+  void _lembreteInicial() {
+    final v = _vencidasOuHoje();
+    if (v.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('📅 Despesas para pagar'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: v.map((e) => Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: Text(_txtVenc(e)))).toList(),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Depois')),
+            TextButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                final d = DateTime.tryParse(v.first.data) ?? DateTime.now();
+                setState(() {
+                  modo = 1;
+                  mesAtual = DateTime(d.year, d.month, 1);
+                  filtroTipo = 'gasto';
+                });
+                tabCtrl.animateTo(0);
+              },
+              child: const Text('Ver e pagar'),
+            ),
+          ],
+        ),
+      );
+    });
+  }
+
   // ---------- LIMITES E ALERTAS ----------
 
   double _gastoCat(String cat, DateTime mes) {
-    return filtradosMes(mes).where((e) => e.tipo == 'gasto' && e.categoria == cat).fold<double>(0, (s, e) => s + e.valor);
+    return filtradosMes(mes).where((e) => e.tipo == 'gasto' && e.pago && e.categoria == cat).fold<double>(0, (s, e) => s + e.valor);
   }
 
   String? _msgLimite(String cat, DateTime mes) {
@@ -449,8 +539,11 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
 
   List<String> _alertas(DateTime mes) {
     final r = <String>[];
-    final pend = todos.where((e) => e.pendente).length;
-    if (pend > 0) r.add('🔁 $pend despesa(s) fixa(s) esperando você confirmar o valor');
+    for (final e in _vencidasOuHoje()) {
+      r.add(_txtVenc(e));
+    }
+    final pend = todos.where((e) => e.pendente && e.pago).length;
+    if (pend > 0) r.add('🔁 $pend lançamento(s) fixo(s) esperando você confirmar o valor');
     for (final cat in limites.keys) {
       final m = _msgLimite(cat, mes);
       if (m != null) r.add(m);
@@ -476,6 +569,35 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
           if (extra > 0) Text('+ $extra aviso(s) na aba Resumos', style: const TextStyle(color: Colors.black54, fontSize: 12)),
         ],
       ),
+    );
+  }
+
+  // Bloco de saldo (igual nos dois modos)
+  Widget _blocoSaldo(DateTime mes, {String titulo = 'Saldo do mês', bool compacto = false}) {
+    final ent = soma(filtradosMes(mes), 'entrada');
+    final gas = soma(filtradosMes(mes), 'gasto');
+    final aPagar = _aPagar(mes);
+    final saldoMes = ent - gas;
+    final saldoTotal = soma(todos, 'entrada') - soma(todos, 'gasto');
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(titulo, style: const TextStyle(fontSize: 12)),
+        Text(
+          fmtV(saldoMes),
+          style: TextStyle(fontSize: compacto ? 22 : 26, fontWeight: FontWeight.bold, color: saldoMes < 0 ? Colors.red : Colors.green),
+        ),
+        Text('Saldo total: ${fmtV(saldoTotal)}', style: const TextStyle(fontSize: 12)),
+        const SizedBox(height: 4),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceAround,
+          children: [
+            Text('Entradas\n${fmtV(ent)}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.green)),
+            Text('Gastos\n${fmtV(gas)}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.red)),
+            Text('A pagar\n${fmtV(aPagar)}', textAlign: TextAlign.center, style: TextStyle(color: Colors.orange.shade800)),
+          ],
+        ),
+      ],
     );
   }
 
@@ -587,6 +709,22 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     );
   }
 
+  // Se o que você digitou é uma despesa fixa que ainda está "a pagar", dá baixa nela
+  // (assim não lança em duplicidade). Ex: "paguei aluguel 1200"
+  Lancamento? _fixaAPagarCom(Lancamento l) {
+    if (l.tipo != 'gasto' || l.descricao == 'Lançamento') return null;
+    final d = DateTime.tryParse(l.data) ?? DateTime.now();
+    final alvo = _semAcento(l.descricao.toLowerCase());
+    for (final e in todos) {
+      if (e.pago || e.tipo != 'gasto') continue;
+      final ed = DateTime.tryParse(e.data) ?? DateTime.now();
+      if (ed.year != d.year || ed.month != d.month) continue;
+      final nome = _semAcento(e.descricao.toLowerCase());
+      if (nome.contains(alvo) || alvo.contains(nome)) return e;
+    }
+    return null;
+  }
+
   void _rolarChat() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (chatCtrl.hasClients) {
@@ -602,10 +740,20 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
   void _lancarNatural(String texto) {
     if (texto.trim().isEmpty) return;
     final l = _interpretar(texto);
+    final existente = l != null ? _fixaAPagarCom(l) : null;
     setState(() {
       conversa.add('🧑 $texto');
       if (l == null) {
         conversa.add('🤖 Não achei o valor. Tenta: almoço 35');
+      } else if (existente != null) {
+        existente.valor = l.valor;
+        existente.pago = true;
+        existente.pendente = false;
+        final f = _fixaPorId(existente.fixaId);
+        if (f != null && !f.valorFixo) f.valor = l.valor;
+        conversa.add('🤖 Pago! ✅ (despesa fixa)\n💸 ${existente.descricao} - ${fmtV(l.valor)} - ${existente.categoria}');
+        final aviso = _msgLimite(existente.categoria, DateTime.tryParse(existente.data) ?? DateTime.now());
+        if (aviso != null) conversa.add('🤖 $aviso');
       } else {
         todos.add(l);
         final icone = l.tipo == 'entrada' ? '💰' : '💸';
@@ -632,6 +780,8 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     String pagamento = editar?.pagamento ?? 'dinheiro';
     if (!pagamentos.contains(pagamento)) pagamento = 'dinheiro';
     DateTime data = editar != null ? (DateTime.tryParse(editar.data) ?? DateTime.now()) : DateTime.now();
+    bool pago = editar?.pago ?? true;
+    final mostrarPago = editar != null && editar.fixaId != null;
     String erro = '';
 
     showModalBottomSheet(
@@ -686,6 +836,14 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                     if (p != null) setM(() => data = p);
                   },
                 ),
+                if (mostrarPago && tipo == 'gasto')
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Já foi pago'),
+                    subtitle: const Text('Só desconta do saldo depois de pago.'),
+                    value: pago,
+                    onChanged: (v) => setM(() => pago = v),
+                  ),
                 if (erro.isNotEmpty) Text(erro, style: const TextStyle(color: Colors.red)),
                 ElevatedButton(
                   onPressed: () {
@@ -703,6 +861,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                       data: data.toIso8601String(),
                       fixaId: editar?.fixaId,
                       pendente: false,
+                      pago: tipo == 'entrada' ? true : pago,
                     );
                     setState(() {
                       if (editar != null) {
@@ -712,7 +871,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                         } else {
                           todos.add(novo);
                         }
-                        // despesa fixa com valor variável: o novo valor vira a base do próximo mês
+                        // fixa com valor variável: o novo valor vira a base do próximo mês
                         final f = _fixaPorId(editar.fixaId);
                         if (f != null && !f.valorFixo) f.valor = valor;
                       } else {
@@ -721,7 +880,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                     });
                     _salvar();
                     Navigator.pop(ctx);
-                    if (tipo == 'gasto') {
+                    if (tipo == 'gasto' && novo.pago) {
                       final aviso = _msgLimite(categoria, data);
                       if (aviso != null) _aviso(aviso);
                     }
@@ -755,19 +914,84 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     ));
   }
 
-  // ---------- FORMULÁRIO DE DESPESA FIXA ----------
+  // ---------- PAGAR DESPESA ----------
 
-  void _abrirFormFixa({DespesaFixa? editar}) {
+  Future<void> _pagar(Lancamento e) async {
+    final valorAntes = e.valor;
+    final pendenteAntes = e.pendente;
+    if (e.pendente) {
+      // valor muda todo mês: confirma quanto foi pago
+      final ctrl = TextEditingController(text: e.valor.toStringAsFixed(2).replaceAll('.', ','));
+      final novoValor = await showDialog<double>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Pagar ${e.descricao}'),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(labelText: 'Valor pago', prefixText: 'R\$ ', border: OutlineInputBorder()),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            TextButton(
+              onPressed: () {
+                final v = _lerValor(ctrl.text);
+                if (v != null && v > 0) Navigator.pop(ctx, v);
+              },
+              child: const Text('Pagar'),
+            ),
+          ],
+        ),
+      );
+      if (novoValor == null || !mounted) return;
+      setState(() {
+        e.valor = novoValor;
+        e.pendente = false;
+        e.pago = true;
+        final f = _fixaPorId(e.fixaId);
+        if (f != null && !f.valorFixo) f.valor = novoValor;
+      });
+    } else {
+      setState(() => e.pago = true);
+    }
+    _salvar();
+    final aviso = _msgLimite(e.categoria, DateTime.tryParse(e.data) ?? DateTime.now());
+    final extra = aviso != null ? '\n$aviso' : '';
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text('"${e.descricao}" pago ✅$extra'),
+      action: SnackBarAction(
+        label: 'Desfazer',
+        onPressed: () {
+          setState(() {
+            e.pago = false;
+            e.valor = valorAntes;
+            e.pendente = pendenteAntes;
+          });
+          _salvar();
+        },
+      ),
+    ));
+  }
+
+  // ---------- FORMULÁRIO DE FIXA (despesa ou entrada) ----------
+
+  void _abrirFormFixa({Fixa? editar}) {
+    final agora = DateTime.now();
     final descCtrl = TextEditingController(text: editar?.descricao ?? '');
     final valorCtrl = TextEditingController(text: editar != null ? editar.valor.toStringAsFixed(2).replaceAll('.', ',') : '');
-    String categoria = editar?.categoria ?? 'Casa';
-    if (!categoriasGasto.contains(categoria)) categoria = 'Outros';
+    final mesesCtrl = TextEditingController(text: (editar != null && editar.meses > 0) ? '${editar.meses}' : '');
+    String tipo = editar?.tipo ?? 'gasto';
+    String categoria = editar?.categoria ?? (tipo == 'entrada' ? 'Salário' : 'Casa');
+    if (!(tipo == 'entrada' ? categorias : categoriasGasto).contains(categoria)) categoria = 'Outros';
     String pagamento = editar?.pagamento ?? 'dinheiro';
     if (!pagamentos.contains(pagamento)) pagamento = 'dinheiro';
-    int dia = editar?.dia ?? DateTime.now().day;
+    int dia = editar?.dia ?? agora.day;
     if (dia < 1 || dia > 31) dia = 1;
     bool valorFixo = editar?.valorFixo ?? true;
     bool ativa = editar?.ativa ?? true;
+    DateTime inicioMes = DateTime(agora.year, agora.month, 1);
     String erro = '';
 
     showModalBottomSheet(
@@ -781,9 +1005,26 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(editar == null ? 'Nova despesa fixa' : 'Editar despesa fixa', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                Text(editar == null ? 'Nova fixa (todo mês)' : 'Editar fixa', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 12),
-                TextField(controller: descCtrl, decoration: const InputDecoration(labelText: 'Descrição (ex: Aluguel)', border: OutlineInputBorder())),
+                if (editar == null) ...[
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'gasto', label: Text('💸 Despesa')),
+                      ButtonSegment(value: 'entrada', label: Text('💰 Entrada')),
+                    ],
+                    selected: {tipo},
+                    onSelectionChanged: (s) => setM(() {
+                      tipo = s.first;
+                      categoria = tipo == 'entrada' ? 'Salário' : 'Casa';
+                    }),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                TextField(
+                  controller: descCtrl,
+                  decoration: InputDecoration(labelText: tipo == 'entrada' ? 'Descrição (ex: Salário)' : 'Descrição (ex: Aluguel)', border: const OutlineInputBorder()),
+                ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: valorCtrl,
@@ -794,28 +1035,49 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                 DropdownButtonFormField<String>(
                   value: categoria,
                   decoration: const InputDecoration(labelText: 'Categoria', border: OutlineInputBorder()),
-                  items: categoriasGasto.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
+                  items: (tipo == 'entrada' ? categorias : categoriasGasto).map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
                   onChanged: (v) => setM(() => categoria = v ?? 'Outros'),
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
                   value: pagamento,
-                  decoration: const InputDecoration(labelText: 'Forma de pagamento', border: OutlineInputBorder()),
+                  decoration: InputDecoration(labelText: tipo == 'entrada' ? 'Forma de recebimento' : 'Forma de pagamento', border: const OutlineInputBorder()),
                   items: pagamentos.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
                   onChanged: (v) => setM(() => pagamento = v ?? 'dinheiro'),
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<int>(
                   value: dia,
-                  decoration: const InputDecoration(labelText: 'Dia do mês que vence', border: OutlineInputBorder()),
+                  decoration: InputDecoration(labelText: tipo == 'entrada' ? 'Dia do mês que recebe' : 'Dia do mês que vence', border: const OutlineInputBorder()),
                   items: List.generate(31, (i) => DropdownMenuItem<int>(value: i + 1, child: Text('${i + 1}'))),
                   onChanged: (v) => setM(() => dia = v ?? 1),
                 ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: mesesCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'Por quantos meses? (vazio = sem fim)', border: OutlineInputBorder()),
+                ),
+                if (editar == null)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('Primeiro mês: ${nomeMes(inicioMes)}'),
+                    trailing: const Icon(Icons.calendar_month),
+                    onTap: () async {
+                      final p = await showDatePicker(
+                        context: ctx,
+                        initialDate: inicioMes,
+                        firstDate: DateTime(agora.year, agora.month, 1),
+                        lastDate: DateTime(agora.year + 3, 12, 31),
+                      );
+                      if (p != null) setM(() => inicioMes = DateTime(p.year, p.month, 1));
+                    },
+                  ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Valor fixo todo mês'),
                   subtitle: Text(valorFixo
-                      ? 'Sempre o mesmo valor (ex: aluguel).'
+                      ? 'Sempre o mesmo valor (ex: aluguel, salário fixo).'
                       : 'Todo mês vem com o último valor e marcado para você confirmar ou mudar (ex: luz, água).'),
                   value: valorFixo,
                   onChanged: (v) => setM(() => valorFixo = v),
@@ -836,6 +1098,8 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                       setM(() => erro = 'Preencha a descrição e um valor maior que zero');
                       return;
                     }
+                    var meses = int.tryParse(mesesCtrl.text.trim()) ?? 0;
+                    if (meses < 0) meses = 0;
                     setState(() {
                       if (editar != null) {
                         final antigo = editar.valor;
@@ -847,6 +1111,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                         editar.dia = dia;
                         editar.valorFixo = valorFixo;
                         editar.ativa = ativa;
+                        editar.meses = meses;
                         if (reativou) editar.inicio = _chaveMes(DateTime.now());
                         // atualiza o lançamento deste mês se ele ainda não foi mexido
                         final mesAgora = _chaveMes(DateTime.now());
@@ -856,8 +1121,9 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                           }
                         }
                       } else {
-                        fixas.add(DespesaFixa(
+                        fixas.add(Fixa(
                           id: DateTime.now().millisecondsSinceEpoch.toString(),
+                          tipo: tipo,
                           descricao: descCtrl.text.trim(),
                           valor: valor,
                           categoria: categoria,
@@ -865,7 +1131,8 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                           dia: dia,
                           valorFixo: valorFixo,
                           ativa: true,
-                          inicio: _chaveMes(DateTime.now()),
+                          inicio: _chaveMes(inicioMes),
+                          meses: meses,
                         ));
                       }
                       _gerarFixas();
@@ -884,11 +1151,11 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     );
   }
 
-  Future<void> _excluirFixa(DespesaFixa f) async {
+  Future<void> _excluirFixa(Fixa f) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Excluir despesa fixa?'),
+        title: const Text('Excluir fixa?'),
         content: Text('"${f.descricao}" não será mais lançada nos próximos meses. Os lançamentos que já foram feitos continuam.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
@@ -1054,13 +1321,13 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
   Widget build(BuildContext context) {
     final tecladoAberto = MediaQuery.of(context).viewInsets.bottom > 0;
     final agora = DateTime.now();
+    final hojeD = DateTime(agora.year, agora.month, agora.day);
     final mesReal = DateTime(agora.year, agora.month, 1);
     final mesAnterior = DateTime(mesAtual.year, mesAtual.month - 1, 1);
     final antEntr = soma(filtradosMes(mesAnterior), 'entrada');
     final antGas = soma(filtradosMes(mesAnterior), 'gasto');
     final atualEntr = soma(filtradosMes(mesAtual), 'entrada');
     final atualGas = soma(filtradosMes(mesAtual), 'gasto');
-    final saldoTotal = soma(todos, 'entrada') - soma(todos, 'gasto');
     final alertasReal = _alertas(mesReal);
     final alertasMes = _alertas(mesAtual);
     final lista = filtrados;
@@ -1068,7 +1335,8 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     final maxCat = gastosCat.values.isEmpty ? 1.0 : gastosCat.values.reduce((a, b) => a > b ? a : b);
     final catsResumo = <String>{...gastosCat.keys, ...limites.keys.where((k) => (limites[k] ?? 0) > 0)}.toList()
       ..sort((a, b) => _gastoCat(b, mesAtual).compareTo(_gastoCat(a, mesAtual)));
-    final totalFixas = fixas.where((f) => f.ativa).fold<double>(0, (s, f) => s + f.valor);
+    final totEntrFixas = fixas.where((f) => _fixaVigente(f) && f.tipo == 'entrada').fold<double>(0, (s, f) => s + f.valor);
+    final totDespFixas = fixas.where((f) => _fixaVigente(f) && f.tipo != 'entrada').fold<double>(0, (s, f) => s + f.valor);
 
     return Scaffold(
       appBar: AppBar(
@@ -1102,14 +1370,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                 margin: const EdgeInsets.symmetric(horizontal: 12),
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(color: Theme.of(context).colorScheme.primaryContainer, borderRadius: BorderRadius.circular(16)),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: [
-                    Text('Saldo\n${fmtV(saldoTotal)}', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold)),
-                    Text('Mês\n${fmtV(soma(filtradosMes(mesReal), 'entrada') - soma(filtradosMes(mesReal), 'gasto'))}', textAlign: TextAlign.center),
-                    Text('Gastos\n${fmtV(soma(filtradosMes(mesReal), 'gasto'))}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.red)),
-                  ],
-                ),
+                child: _blocoSaldo(mesReal, titulo: 'Saldo de ${nomeMes(mesReal)}', compacto: true),
               ),
             if (!tecladoAberto && alertasReal.isNotEmpty) _cardAlertas(alertasReal),
             Expanded(
@@ -1172,20 +1433,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                   ],
                 ),
               ),
-              const Text('Saldo do mês', style: TextStyle(fontSize: 12)),
-              Text(
-                fmtV(atualEntr - atualGas),
-                style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: (atualEntr - atualGas) < 0 ? Colors.red : Colors.green),
-              ),
-              Text('Saldo total: ${fmtV(saldoTotal)}', style: const TextStyle(fontSize: 12)),
-              const SizedBox(height: 4),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: [
-                  Text('Entradas\n${fmtV(atualEntr)}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.green)),
-                  Text('Gastos\n${fmtV(atualGas)}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.red)),
-                ],
-              ),
+              _blocoSaldo(mesAtual),
               const SizedBox(height: 8),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -1245,31 +1493,66 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                                   final e = lista[i];
                                   final marca = e.fixaId != null ? '🔁 ' : '';
                                   final confirmar = e.pendente ? '  ⚠️ confirmar valor' : '';
-                                  return ListTile(
-                                    title: Text(e.descricao),
-                                    subtitle: Text('$marca${e.pagamento} • ${e.categoria}\n${fmtD(e.data)}$confirmar'),
-                                    isThreeLine: true,
-                                    trailing: Row(
+                                  String status = '';
+                                  if (!e.pago) {
+                                    final d = DateTime.tryParse(e.data) ?? DateTime.now();
+                                    final dd = DateTime(d.year, d.month, d.day);
+                                    if (dd == hojeD) {
+                                      status = '  📅 vence hoje';
+                                    } else if (dd.isBefore(hojeD)) {
+                                      status = '  ❗ atrasada';
+                                    } else {
+                                      status = '  ⏳ a pagar';
+                                    }
+                                  }
+                                  final corValor = !e.pago ? Colors.orange.shade800 : (e.tipo == 'entrada' ? Colors.green : Colors.red);
+                                  final valorTxt = Text(fmtV(e.valor), style: TextStyle(color: corValor, fontWeight: FontWeight.bold));
+                                  final botoes = <Widget>[];
+                                  if (!e.pago) {
+                                    botoes.add(Column(
                                       mainAxisSize: MainAxisSize.min,
+                                      mainAxisAlignment: MainAxisAlignment.center,
                                       children: [
-                                        Text(fmtV(e.valor), style: TextStyle(color: e.tipo == 'entrada' ? Colors.green : Colors.red, fontWeight: FontWeight.bold)),
-                                        if (e.pendente)
-                                          IconButton(
-                                            icon: const Icon(Icons.check_circle_outline, size: 22, color: Colors.orange),
-                                            tooltip: 'Confirmar valor',
-                                            visualDensity: VisualDensity.compact,
-                                            onPressed: () {
-                                              setState(() => e.pendente = false);
-                                              _salvar();
-                                            },
+                                        valorTxt,
+                                        const SizedBox(height: 4),
+                                        SizedBox(
+                                          height: 30,
+                                          child: FilledButton(
+                                            style: FilledButton.styleFrom(
+                                              padding: const EdgeInsets.symmetric(horizontal: 14),
+                                              minimumSize: const Size(0, 30),
+                                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                            ),
+                                            onPressed: () => _pagar(e),
+                                            child: const Text('Pagar'),
                                           ),
-                                        IconButton(
-                                          icon: const Icon(Icons.delete, size: 20, color: Colors.red),
-                                          visualDensity: VisualDensity.compact,
-                                          onPressed: () => _excluir(e),
                                         ),
                                       ],
-                                    ),
+                                    ));
+                                  } else {
+                                    botoes.add(valorTxt);
+                                    if (e.pendente) {
+                                      botoes.add(IconButton(
+                                        icon: const Icon(Icons.check_circle_outline, size: 22, color: Colors.orange),
+                                        tooltip: 'Confirmar valor',
+                                        visualDensity: VisualDensity.compact,
+                                        onPressed: () {
+                                          setState(() => e.pendente = false);
+                                          _salvar();
+                                        },
+                                      ));
+                                    }
+                                  }
+                                  botoes.add(IconButton(
+                                    icon: const Icon(Icons.delete, size: 20, color: Colors.red),
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () => _excluir(e),
+                                  ));
+                                  return ListTile(
+                                    title: Text(e.descricao),
+                                    subtitle: Text('$marca${e.pagamento} • ${e.categoria}\n${fmtD(e.data)}$status$confirmar'),
+                                    isThreeLine: true,
+                                    trailing: Row(mainAxisSize: MainAxisSize.min, children: botoes),
                                     onTap: () => _abrirForm(editar: e),
                                   );
                                 },
@@ -1294,7 +1577,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                           ],
                         ),
                         const SizedBox(height: 8),
-                        if (catsResumo.isEmpty) const Text('Sem gastos neste mês'),
+                        if (catsResumo.isEmpty) const Text('Sem gastos pagos neste mês'),
                         ...catsResumo.map((c) {
                           final gasto = _gastoCat(c, mesAtual);
                           final lim = limites[c] ?? 0;
@@ -1370,7 +1653,15 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                         padding: const EdgeInsets.all(12),
                         child: Row(
                           children: [
-                            Expanded(child: Text('Total fixo por mês: ${fmtV(totalFixas)}', style: const TextStyle(fontWeight: FontWeight.bold))),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text('Entradas fixas: ${fmtV(totEntrFixas)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
+                                  Text('Despesas fixas: ${fmtV(totDespFixas)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red)),
+                                ],
+                              ),
+                            ),
                             ElevatedButton.icon(onPressed: () => _abrirFormFixa(), icon: const Icon(Icons.add), label: const Text('Nova')),
                           ],
                         ),
@@ -1381,7 +1672,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                                 child: Padding(
                                   padding: EdgeInsets.all(24),
                                   child: Text(
-                                    'Nenhuma despesa fixa ainda.\nToque em "Nova" para cadastrar aluguel, internet, escola...',
+                                    'Nada fixo ainda.\nToque em "Nova" para cadastrar aluguel, internet, salário...',
                                     textAlign: TextAlign.center,
                                   ),
                                 ),
@@ -1391,16 +1682,20 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                                 itemCount: fixas.length,
                                 itemBuilder: (_, i) {
                                   final f = fixas[i];
+                                  final ehEntrada = f.tipo == 'entrada';
+                                  final icone = ehEntrada ? '💰' : '💸';
                                   final infoValor = f.valorFixo ? 'valor fixo' : 'valor muda todo mês';
-                                  final pausada = f.ativa ? '' : ' • ⏸ pausada';
+                                  final duracao = f.meses > 0 ? ' • ${f.gerados.length} de ${f.meses} meses' : ' • sem fim';
+                                  final estado = !f.ativa ? ' • ⏸ pausada' : (_fixaConcluida(f) ? ' • ✅ concluída' : '');
+                                  final diaTxt = ehEntrada ? 'Recebe todo dia ${f.dia}' : 'Vence todo dia ${f.dia}';
                                   return ListTile(
-                                    title: Text(f.descricao, style: TextStyle(color: f.ativa ? null : Colors.grey)),
-                                    subtitle: Text('Todo dia ${f.dia} • ${f.categoria}\n$infoValor$pausada'),
+                                    title: Text('$icone ${f.descricao}', style: TextStyle(color: _fixaVigente(f) ? null : Colors.grey)),
+                                    subtitle: Text('$diaTxt • ${f.categoria}\n$infoValor$duracao$estado'),
                                     isThreeLine: true,
                                     trailing: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Text(fmtV(f.valor), style: const TextStyle(fontWeight: FontWeight.bold)),
+                                        Text(fmtV(f.valor), style: TextStyle(fontWeight: FontWeight.bold, color: ehEntrada ? Colors.green : Colors.red)),
                                         IconButton(
                                           icon: const Icon(Icons.delete, size: 20, color: Colors.red),
                                           visualDensity: VisualDensity.compact,
