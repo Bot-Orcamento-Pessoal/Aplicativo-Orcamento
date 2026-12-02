@@ -1,4 +1,66 @@
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:table_calendar/table_calendar.dart';
+import 'package:timezone/data/latest_all.dart' as tzdata;
+import 'package:timezone/timezone.dart' as tz;
+import 'package:intl/intl.dart';
+import 'package:intl/date_symbol_data_local.dart';
 
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await initializeDateFormatting('pt_BR', null);
+  // Deixa em tela cheia - esconde barra do celular
+  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  runApp(const MeuApp());
+}
+
+class MeuApp extends StatefulWidget {
+  const MeuApp({super.key});
+  @override
+  State<MeuApp> createState() => _MeuAppState();
+}
+class _MeuAppState extends State<MeuApp> {
+  bool _noturno = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'App Orçamento',
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
+        useMaterial3: true,
+        brightness: Brightness.light,
+      ),
+      darkTheme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal, brightness: Brightness.dark),
+        useMaterial3: true,
+        brightness: Brightness.dark,
+      ),
+      themeMode: _noturno ? ThemeMode.dark : ThemeMode.light,
+      home: TelaInicial(
+        onTema: (valor) {
+          setState(() {
+            _noturno = valor;
+          });
+        },
+        noturno: _noturno,
+      ),
+    );
+  }
+}
+String _semAcento(String s) {
+  const comAcento = 'áàâãäéèêëíìîïóòôõöúùûüçñÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑ';
+  const semAcento = 'aaaaaeeeeiiiiooooouuuucnAAAAAEEEEIIIIOOOOOUUUUCN';
+  var resultado = s;
+  for (var i = 0; i < comAcento.length; i++) {
+    resultado = resultado.replaceAll(comAcento[i], semAcento[i]);
+  }
+  return resultado;
+}
 // =====================================================
 //  TELA INICIAL - 3 ABAS: ORÇAMENTO / AGENDA / NOTAS
 // =====================================================
@@ -116,7 +178,7 @@ class Notificacoes {
         android: AndroidInitializationSettings('@mipmap/ic_launcher'),
         iOS: DarwinInitializationSettings(),
       );
-      await _plugin.initialize(settings: config);
+      await _plugin.initialize(config);
       _pronto = true;
     } catch (_) {
       _pronto = false;
@@ -166,15 +228,16 @@ class Notificacoes {
       if (!quando.isAfter(agora)) continue; // esse lembrete já passou
       try {
         await _plugin.zonedSchedule(
-          id: c.codigo * 10 + i,
-          title: m == 0 ? '⏰ ${c.titulo}' : '🔔 ${c.titulo}',
-          body: m == 0
-              ? 'É agora! (${_fmtHora(inicio)})'
-              : 'Em ${textoAntes(m)} • ${_dd(inicio.day)}/${_dd(inicio.month)} às ${_fmtHora(inicio)}',
-          scheduledDate: tz.TZDateTime.from(quando, tz.local),
-          notificationDetails: _detalhes,
-          androidScheduleMode: modo,
-        );
+  c.codigo * 10 + i,
+  m == 0 ? '⏰ ${c.titulo}' : '🔔 ${c.titulo}',
+  m == 0
+      ? 'É agora! (${_fmtHora(inicio)})'
+      : 'Em ${textoAntes(m)} • ${_dd(inicio.day)}/${_dd(inicio.month)} às ${_fmtHora(inicio)}',
+  tz.TZDateTime.from(quando, tz.local),
+  _detalhes,
+  androidScheduleMode: modo,
+  uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
+);
         n++;
       } catch (_) {}
     }
@@ -185,7 +248,7 @@ class Notificacoes {
     if (!_pronto) return;
     for (var i = 0; i < 10; i++) {
       try {
-        await _plugin.cancel(id: c.codigo * 10 + i);
+        await _plugin.cancel(c.codigo * 10 + i);
       } catch (_) {}
     }
   }
@@ -229,6 +292,18 @@ _Interpretacao _interpretarAgenda(String texto, int codigo) {
     lembretes.add(30);
     apagar(m);
   }
+  // "um dia e uma hora antes" = 1 dia + 1 hora = 1500 min antes
+final reCombinado = RegExp(r'\b(\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete)\s*(semanas?|dias?|horas?|hrs?|hs|h|minutos?|mins?)\s+e\s+(\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete)\s*(semanas?|dias?|horas?|hrs?|hs|h|minutos?|mins?)\s+antes\b');
+for (final m in reCombinado.allMatches(norm).toList()) {
+  int conv(String? n, String? u) {
+    final qtd = int.tryParse(n!) ?? _numerosNorm[n] ?? 1;
+    final mult = u!.startsWith('s') ? 10080 : (u.startsWith('d') ? 1440 : (u.startsWith('h') ? 60 : 1));
+    return qtd * mult;
+  }
+  final total = conv(m.group(1), m.group(2)) + conv(m.group(3), m.group(4));
+  if (total > 0) lembretes.add(total);
+  apagar(m);
+}
   final reLemb = RegExp(r'\b(\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete)\s*(semanas?|dias?|horas?|hrs?|hs|h|minutos?|mins?)\s+antes\b');
   for (final m in reLemb.allMatches(norm).toList()) {
     final qtd = int.tryParse(m.group(1)!) ?? _numerosNorm[m.group(1)!] ?? 1;
@@ -383,7 +458,8 @@ _Interpretacao _interpretarAgenda(String texto, int codigo) {
     }
   }
   if (hora == null) {
-    return _Interpretacao.falha('Qual horário? 🕐\nTente: reunião dia 25/12 às 11h');
+  hora = 9; // se não falar hora, assume 9h
+  minuto = 0;
   }
   // "3 da tarde", "8 da noite"
   final per = RegExp(r'(?:\b(?:da|de|a)\s+)?\b(manha|tarde|noite|madrugada)\b').firstMatch(norm);
@@ -775,7 +851,6 @@ class _TelaAgendaState extends State<TelaAgenda> {
                   onPageChanged: (f) => focado = f,
                   calendarBuilders: CalendarBuilders<Compromisso>(
                     defaultBuilder: marcarDia,
-                    weekendBuilder: marcarDia,
                     todayBuilder: (ctx, dia, foco) {
                       if (_doDia(dia).isEmpty) return null;
                       return Container(
@@ -1310,6 +1385,359 @@ class _TelaEditarNotaState extends State<TelaEditarNota> {
           ),
         ),
       ),
+    );
+  }
+}
+class TelaPrincipal extends StatefulWidget {
+  final Function(bool) onTema;
+  final bool noturno;
+  const TelaPrincipal({super.key, required this.onTema, required this.noturno});
+  @override State<TelaPrincipal> createState() => _TelaPrincipalState();
+}
+
+class OrcLanc {
+  String descricao; double valor; String tipo; String categoria; String pagamento; String data;
+  bool pago; bool fixa; String obs;
+  OrcLanc({required this.descricao, required this.valor, required this.tipo, required this.categoria, required this.pagamento, required this.data, this.pago = true, this.fixa = false, this.obs = ''});
+  Map<String, dynamic> toJson() => {'descricao': descricao, 'valor': valor, 'tipo': tipo, 'categoria': categoria, 'pagamento': pagamento, 'data': data, 'pago': pago, 'fixa': fixa, 'obs': obs};
+  factory OrcLanc.fromJson(Map<String, dynamic> j) => OrcLanc(
+    descricao: (j['descricao'] ?? '').toString(),
+    valor: double.tryParse((j['valor'] ?? 0).toString()) ?? 0,
+    tipo: (j['tipo'] ?? 'gasto').toString(),
+    categoria: (j['categoria'] ?? 'Outros').toString(),
+    pagamento: (j['pagamento'] ?? 'dinheiro').toString(),
+    data: (j['data'] ?? DateTime.now().toIso8601String()).toString(),
+    pago: j['pago'] == null ? true : (j['pago'] == true || j['pago'] == 'true'),
+    fixa: j['fixa'] == true || j['fixa'] == 'true',
+    obs: (j['obs'] ?? '').toString(),
+  );
+}
+class Fixa {
+  String descricao; double valor; String tipo; String categoria; String pagamento;
+  int diaVencimento; int? qtdMeses; DateTime primeiroMes; bool valorFixo;
+  Fixa({required this.descricao, required this.valor, required this.tipo, required this.categoria, required this.pagamento, required this.diaVencimento, this.qtdMeses, required this.primeiroMes, this.valorFixo = true});
+  Map<String, dynamic> toJson() => {'descricao': descricao, 'valor': valor, 'tipo': tipo, 'categoria': categoria, 'pagamento': pagamento, 'diaVencimento': diaVencimento, 'qtdMeses': qtdMeses, 'primeiroMes': primeiroMes.toIso8601String(), 'valorFixo': valorFixo};
+  factory Fixa.fromJson(Map<String, dynamic> j) => Fixa(
+    descricao: (j['descricao'] ?? '').toString(),
+    valor: double.tryParse((j['valor'] ?? 0).toString()) ?? 0,
+    tipo: (j['tipo'] ?? 'gasto').toString(),
+    categoria: (j['categoria'] ?? 'Outros').toString(),
+    pagamento: (j['pagamento'] ?? 'dinheiro').toString(),
+    diaVencimento: int.tryParse((j['diaVencimento'] ?? 1).toString()) ?? 1,
+    qtdMeses: j['qtdMeses'] == null ? null : int.tryParse(j['qtdMeses'].toString()),
+    primeiroMes: DateTime.tryParse((j['primeiroMes'] ?? '').toString()) ?? DateTime.now(),
+    valorFixo: j['valorFixo'] != false,
+  );
+}
+class _TelaPrincipalState extends State<TelaPrincipal> {
+  List<OrcLanc> todos = [];
+  List<Fixa> fixas = [];
+  DateTime mesAtual = DateTime(DateTime.now().year, DateTime.now().month, 1);
+  String busca = ''; String filtroTipo = 'todos';
+  bool modoAssistente = false;
+  int aba = 0;
+  final textoCtrl = TextEditingController();
+  final categorias = ['Mercado','Alimentação','Combustível','Transporte','Saúde','Lazer','Compras','Casa','Educação','Viagem','Outros','Salário'];
+  final pagamentos = ['dinheiro','cartão','sodexo'];
+
+  @override void initState() { super.initState(); _carregar(); }
+Future<void> _carregar() async {
+  final prefs = await SharedPreferences.getInstance();
+  final s = prefs.getString('lancamentos');
+  if (s != null && s.isNotEmpty) {
+    try {
+      final lista = jsonDecode(s) as List;
+      setState(() => todos = lista.map((e) => OrcLanc.fromJson(Map<String, dynamic>.from(e))).toList());
+    } catch (_) {}
+  }
+  // PASSO 3 - carrega as fixas
+  final sf = prefs.getString('fixas');
+  if (sf != null && sf.isNotEmpty) {
+    try {
+      final listaF = jsonDecode(sf) as List;
+      fixas = listaF.map((e) => Fixa.fromJson(Map<String, dynamic>.from(e))).toList();
+    } catch (_) {}
+  }
+}
+  Future<void> _salvar() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString('lancamentos', jsonEncode(todos.map((e) => e.toJson()).toList()));
+  }
+
+  List<OrcLanc> filtradosMes(DateTime mes) => todos.where((e) {
+    final d = DateTime.tryParse(e.data) ?? DateTime.now();
+    return d.year == mes.year && d.month == mes.month;
+  }).toList();
+
+  List<OrcLanc> get filtrados {
+    var l = filtradosMes(mesAtual);
+    if (filtroTipo != 'todos') l = l.where((e) => e.tipo == filtroTipo).toList();
+    if (busca.isNotEmpty) l = l.where((e) => e.descricao.toLowerCase().contains(busca.toLowerCase())).toList();
+    l.sort((a, b) => b.data.compareTo(a.data));
+    return l;
+  }
+
+  double soma(List<OrcLanc> l, String tipo) => l.where((e) => e.tipo == tipo).fold(0, (s, e) => s + e.valor);
+  String fmtV(double v) => 'R\$ ${v.toStringAsFixed(2).replaceAll('.', ',')}';
+  String fmtD(String iso) { final d = DateTime.tryParse(iso); if (d == null) return iso; return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}'; }
+  String nomeMes(DateTime d) { const m = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro']; return '${m[d.month - 1]} ${d.year}'; }
+
+  void _lancarNatural(String texto) {
+    if (texto.trim().isEmpty) return;
+    var t = texto.toLowerCase().trim();
+    String tipo = 'gasto';
+    if (t.contains('entrada') || t.contains('recebi') || t.contains('salário') || t.contains('salario') || t.contains('auxílio') || t.contains('auxilio')) tipo = 'entrada';
+    String pagamento = 'dinheiro';
+    if (t.contains('cartão') || t.contains('cartao')) pagamento = 'cartão';
+    if (t.contains('sodexo')) pagamento = 'sodexo';
+    DateTime data = DateTime.now();
+    if (t.contains('ontem')) data = data.subtract(const Duration(days: 1));
+    final regNum = RegExp(r'(\d+[.,]?\d*)');
+    final nums = regNum.allMatches(t).toList();
+    if (nums.isEmpty) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Não achei o valor. Ex: almoço 35'))); return; }
+    final valor = double.tryParse(nums.last.group(0)!.replaceAll(',', '.')) ?? 0;
+    String desc = t.replaceAll(regNum, '').replaceAll('ontem','').replaceAll('hoje','').replaceAll('entrada','').replaceAll('gasto','').replaceAll('cartão','').replaceAll('cartao','').replaceAll('sodexo','').replaceAll('dinheiro','').replaceAll('#','').trim();
+    if (desc.isEmpty) desc = 'Lançamento';
+    desc = desc[0].toUpperCase() + desc.substring(1);
+    String categoria = 'Outros';
+    final mapa = {'mercado':'Mercado','almoço':'Alimentação','almoco':'Alimentação','lanche':'Alimentação','pizza':'Alimentação','gasolina':'Combustível','uber':'Transporte','farmácia':'Saúde','cinema':'Lazer','viagem':'Viagem','salário':'Salário','salario':'Salário','auxílio':'Salário','auxilio':'Salário','aluguel':'Casa','luz':'Casa','água':'Casa'};
+    for (final e in mapa.entries) { if (t.contains(e.key)) { categoria = e.value; break; } }
+    setState(() => todos.add(OrcLanc(descricao: desc, valor: valor, tipo: tipo, categoria: categoria, pagamento: pagamento, data: data.toIso8601String(), pago: true)));
+    _salvar(); textoCtrl.clear();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Salvo: $desc - ${fmtV(valor)}')));
+  }
+
+Future<void> _salvarFixas() async {
+  final p = await SharedPreferences.getInstance();
+  await p.setString('fixas', jsonEncode(fixas.map((e) => e.toJson()).toList()));
+}
+
+void _abrirFormFixa({Fixa? editar}) {
+  final descCtrl = TextEditingController(text: editar?.descricao ?? '');
+  final valorCtrl = TextEditingController(text: editar != null ? editar.valor.toStringAsFixed(2).replaceAll('.', ',') : '');
+  final qtdCtrl = TextEditingController(text: editar?.qtdMeses?.toString() ?? '');
+  String tipo = editar?.tipo ?? 'gasto';
+  String categoria = editar?.categoria ?? 'Casa';
+  String pagamento = editar?.pagamento ?? 'dinheiro';
+  int dia = editar?.diaVencimento ?? 2;
+  DateTime primeiroMes = editar?.primeiroMes ?? DateTime(DateTime.now().year, DateTime.now().month, 1);
+  bool valorFixo = editar?.valorFixo ?? true;
+
+  showModalBottomSheet(context: context, isScrollControlled: true, builder: (ctx) => StatefulBuilder(builder: (ctx, setM) => Padding(
+    padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom, left: 16, right: 16, top: 16),
+    child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const Text('Nova fixa (todo mês)', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)), const SizedBox(height: 16),
+      SegmentedButton<String>(segments: const [ButtonSegment(value: 'gasto', label: Text('💸 Despesa')), ButtonSegment(value: 'entrada', label: Text('💰 Entrada'))], selected: {tipo}, onSelectionChanged: (s) => setM(() => tipo = s.first)), const SizedBox(height: 12),
+      TextField(controller: descCtrl, decoration: const InputDecoration(labelText: 'Descrição (ex: Aluguel)', border: OutlineInputBorder())), const SizedBox(height: 10),
+      TextField(controller: valorCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Valor', border: OutlineInputBorder())), const SizedBox(height: 10),
+      DropdownButtonFormField<String>(value: categorias.contains(categoria) ? categoria : 'Outros', decoration: const InputDecoration(labelText: 'Categoria', border: OutlineInputBorder()), items: categorias.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(), onChanged: (v) => setM(() => categoria = v ?? 'Outros')), const SizedBox(height: 10),
+      DropdownButtonFormField<String>(value: pagamento, decoration: const InputDecoration(labelText: 'Forma de pagamento', border: OutlineInputBorder()), items: pagamentos.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(), onChanged: (v) => setM(() => pagamento = v ?? 'dinheiro')), const SizedBox(height: 10),
+      DropdownButtonFormField<int>(value: dia, decoration: const InputDecoration(labelText: 'Dia do mês que vence', border: OutlineInputBorder()), items: List.generate(31, (i) => DropdownMenuItem(value: i + 1, child: Text('${i + 1}'))), onChanged: (v) => setM(() => dia = v ?? 1)), const SizedBox(height: 10),
+      TextField(controller: qtdCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Por quantos meses? (vazio = sem fim)', border: OutlineInputBorder())), const SizedBox(height: 10),
+      ListTile(title: Text('Primeiro mês: ${nomeMes(primeiroMes)}'), trailing: const Icon(Icons.calendar_today), onTap: () async { final p = await showDatePicker(context: ctx, initialDate: primeiroMes, firstDate: DateTime(2020), lastDate: DateTime(2030)); if (p != null) setM(() => primeiroMes = DateTime(p.year, p.month, 1)); }),
+      SwitchListTile(title: const Text('Valor fixo todo mês'), subtitle: const Text('Sempre o mesmo valor (ex: aluguel, salário fixo).'), value: valorFixo, onChanged: (v) => setM(() => valorFixo = v)),
+      const SizedBox(height: 8),
+      ElevatedButton(onPressed: () {
+        final valor = double.tryParse(valorCtrl.text.replaceAll('R\$','').replaceAll('.','').replaceAll(',','.').trim()) ?? 0;
+        if (descCtrl.text.trim().isEmpty || valor <= 0) return;
+        final qtd = qtdCtrl.text.trim().isEmpty ? null : int.tryParse(qtdCtrl.text.trim());
+        final nova = Fixa(descricao: descCtrl.text.trim(), valor: valor, tipo: tipo, categoria: categoria, pagamento: pagamento, diaVencimento: dia, qtdMeses: qtd, primeiroMes: primeiroMes, valorFixo: valorFixo);
+        // Remove lançamentos antigos dessa fixa se estiver editando
+        if (editar != null) {
+          fixas[fixas.indexOf(editar)] = nova;
+          todos.removeWhere((e) => e.fixa && e.descricao == editar.descricao);
+        } else {
+          fixas.add(nova);
+        }
+        // Gera os lançamentos: se sem fim, gera 12 meses. Se com fim, gera a quantidade.
+        final totalMeses = qtd ?? 12;
+        for (var i = 0; i < totalMeses; i++) {
+          final mes = DateTime(primeiroMes.year, primeiroMes.month + i, 1);
+          final diaFinal = dia > 28 ? 28 : dia;
+          todos.add(OrcLanc(descricao: nova.descricao, valor: nova.valor, tipo: nova.tipo, categoria: nova.categoria, pagamento: nova.pagamento, data: DateTime(mes.year, mes.month, diaFinal).toIso8601String(), pago: false, fixa: true, obs: valorFixo ? '' : 'confirmar valor'));
+        }
+        _salvar(); _salvarFixas();
+        setState(() {});
+        Navigator.pop(ctx);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Fixa criada: ${nova.descricao} todo dia $dia')));
+      }, child: const Text('Salvar')), const SizedBox(height: 20),
+    ])),
+  )));
+}
+  void _abrirForm({OrcLanc? editar, String tipoPadrao = 'gasto'}) {
+    final descCtrl = TextEditingController(text: editar?.descricao ?? '');
+    final valorCtrl = TextEditingController(text: editar != null ? editar.valor.toStringAsFixed(2).replaceAll('.', ',') : '');
+    final obsCtrl = TextEditingController(text: editar?.obs ?? '');
+    String tipo = editar?.tipo ?? tipoPadrao; String categoria = editar?.categoria ?? 'Outros'; String pagamento = editar?.pagamento ?? 'dinheiro';
+    bool pago = editar?.pago ?? true; bool fixa = editar?.fixa ?? false;
+    DateTime data = editar != null ? (DateTime.tryParse(editar.data) ?? DateTime.now()) : DateTime.now();
+    showModalBottomSheet(context: context, isScrollControlled: true, builder: (ctx) => StatefulBuilder(builder: (ctx, setM) => Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom, left: 16, right: 16, top: 16),
+      child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text(editar == null ? 'Novo lançamento' : 'Editar', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)), const SizedBox(height: 12),
+        TextField(controller: descCtrl, decoration: const InputDecoration(labelText: 'Descrição', border: OutlineInputBorder())), const SizedBox(height: 10),
+        TextField(controller: valorCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Valor', border: OutlineInputBorder(), prefixText: 'R\$ ')), const SizedBox(height: 10),
+        SegmentedButton<String>(segments: const [ButtonSegment(value: 'entrada', label: Text('💰 Entrada')), ButtonSegment(value: 'gasto', label: Text('💸 Gasto'))], selected: {tipo}, onSelectionChanged: (s) => setM(() => tipo = s.first)), const SizedBox(height: 10),
+        DropdownButtonFormField<String>(value: categorias.contains(categoria) ? categoria : 'Outros', decoration: const InputDecoration(labelText: 'Categoria', border: OutlineInputBorder()), items: categorias.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(), onChanged: (v) => setM(() => categoria = v ?? 'Outros')), const SizedBox(height: 10),
+        DropdownButtonFormField<String>(value: pagamento, decoration: const InputDecoration(labelText: 'Forma de pagamento', border: OutlineInputBorder()), items: pagamentos.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(), onChanged: (v) => setM(() => pagamento = v ?? 'dinheiro')), const SizedBox(height: 10),
+        TextField(controller: obsCtrl, decoration: const InputDecoration(labelText: 'Observação (ex: confirmar valor)', border: OutlineInputBorder())), const SizedBox(height: 10),
+        CheckboxListTile(title: const Text('🔁 Conta fixa (todo mês)'), value: fixa, onChanged: (v) => setM(() => fixa = v ?? false)),
+        CheckboxListTile(title: const Text('Já foi pago / recebido'), value: pago, onChanged: (v) => setM(() => pago = v ?? true)),
+        ListTile(title: Text('Data: ${fmtD(data.toIso8601String())}'), trailing: const Icon(Icons.calendar_today), onTap: () async { final p = await showDatePicker(context: ctx, initialDate: data, firstDate: DateTime(2020), lastDate: DateTime(2030)); if (p != null) setM(() => data = p); }),
+        ElevatedButton(onPressed: () {
+          final valor = double.tryParse(valorCtrl.text.replaceAll('R\$','').replaceAll('.','').replaceAll(',','.').trim()) ?? 0;
+          if (descCtrl.text.trim().isEmpty || valor <= 0) return;
+          final novo = OrcLanc(descricao: descCtrl.text.trim(), valor: valor, tipo: tipo, categoria: categoria, pagamento: pagamento, data: data.toIso8601String(), pago: pago, fixa: fixa, obs: obsCtrl.text.trim());
+          setState(() { if (editar != null) { todos[todos.indexOf(editar)] = novo; } else { todos.add(novo); } });
+          _salvar(); Navigator.pop(ctx);
+        }, child: const Text('Salvar')), const SizedBox(height: 20),
+      ])),
+    )));
+  }
+
+  Widget _item(OrcLanc e) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(e.descricao, style: const TextStyle(fontSize: 18)),
+          Text('${e.fixa ? '🔁 ' : ''}${e.pagamento} • ${e.categoria}', style: const TextStyle(fontSize: 15)),
+          Text(fmtD(e.data), style: const TextStyle(fontSize: 15)),
+          if (!e.pago) const Text('⌛ a pagar  ⚠️', style: TextStyle(fontSize: 15)),
+          if (e.obs.isNotEmpty) Text(e.obs, style: const TextStyle(fontSize: 15)),
+        ])),
+        Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Text(fmtV(e.valor), style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: e.tipo == 'entrada' ? Colors.green : (e.pago ? Colors.red : Colors.orange))),
+          const SizedBox(height: 4),
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            if (!e.pago && e.tipo == 'gasto')
+              FilledButton(onPressed: () { setState(() => e.pago = true); _salvar(); }, child: const Text('Pagar')),
+            if (!e.pago && e.tipo == 'entrada')
+              FilledButton(onPressed: () { setState(() => e.pago = true); _salvar(); }, child: const Text('Receber')),
+            IconButton(icon: const Icon(Icons.delete, color: Colors.red), onPressed: () { setState(() => todos.remove(e)); _salvar(); }),
+          ]),
+        ]),
+      ]),
+    );
+  }
+
+  @override Widget build(BuildContext context) {
+    final mesAnterior = DateTime(mesAtual.year, mesAtual.month - 1, 1);
+    final antEntr = soma(filtradosMes(mesAnterior), 'entrada'); final antGas = soma(filtradosMes(mesAnterior), 'gasto');
+    final atualEntr = soma(filtradosMes(mesAtual), 'entrada'); final atualGas = soma(filtradosMes(mesAtual), 'gasto');
+    final atualAPagar = filtradosMes(mesAtual).where((e) => e.tipo == 'gasto' && !e.pago).fold(0.0, (s, e) => s + e.valor);
+    final saldoMes = atualEntr - atualGas;
+    final saldoTotal = soma(todos, 'entrada') - soma(todos, 'gasto');
+    final porCategoria = <String, double>{}; for (final e in filtrados.where((x) => x.tipo == 'gasto')) { porCategoria[e.categoria] = (porCategoria[e.categoria] ?? 0) + e.valor; }
+    final porPagamento = <String, double>{}; for (final e in filtrados.where((x) => x.tipo == 'gasto')) { porPagamento[e.pagamento] = (porPagamento[e.pagamento] ?? 0) + e.valor; }
+    final maxCat = porCategoria.values.isEmpty ? 1 : porCategoria.values.reduce((a, b) => a > b ? a : b);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Orçamento'), actions: [
+        IconButton(icon: Icon(widget.noturno ? Icons.light_mode : Icons.dark_mode), onPressed: () => widget.onTema(!widget.noturno)),
+      ]),
+      body: Stack(children: [
+        Column(children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: SegmentedButton<bool>(
+              segments: const [ButtonSegment(value: true, label: Text('🤖 Assistente'), icon: Icon(Icons.smart_toy)), ButtonSegment(value: false, label: Text('Aplicativo'), icon: Icon(Icons.check))],
+              selected: {modoAssistente},
+              onSelectionChanged: (s) => setState(() => modoAssistente = s.first),
+            ),
+          ),
+          if (modoAssistente)
+            Container(margin: const EdgeInsets.symmetric(horizontal: 12), padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: Theme.of(context).colorScheme.primaryContainer, borderRadius: BorderRadius.circular(16)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('🤖 Assistente - Escreva como fala', style: TextStyle(fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              TextField(controller: textoCtrl, decoration: InputDecoration(hintText: 'Ex: almoço 35 ontem cartão', border: const OutlineInputBorder(), filled: true, suffixIcon: IconButton(icon: const Icon(Icons.send), onPressed: () => _lancarNatural(textoCtrl.text))), onSubmitted: _lancarNatural),
+            ])),
+          Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            IconButton(icon: const Icon(Icons.chevron_left), onPressed: () => setState(() => mesAtual = DateTime(mesAtual.year, mesAtual.month - 1, 1))),
+            Text(nomeMes(mesAtual), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+            IconButton(icon: const Icon(Icons.chevron_right), onPressed: () => setState(() => mesAtual = DateTime(mesAtual.year, mesAtual.month + 1, 1))),
+          ])),
+          const Text('Saldo do mês'),
+          Text(fmtV(saldoMes), style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: saldoMes < 0 ? Colors.red : Colors.green)),
+          Text('Saldo total: ${fmtV(saldoTotal)}'),
+          const SizedBox(height: 6),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
+            Text('Entradas\n${fmtV(atualEntr)}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.green)),
+            Text('Gastos\n${fmtV(atualGas)}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.red)),
+            Text('A pagar\n${fmtV(atualAPagar)}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.orange)),
+          ]),
+          const SizedBox(height: 10),
+          Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Row(children: [
+            Expanded(child: ElevatedButton.icon(onPressed: () => _abrirForm(tipoPadrao: 'entrada'), icon: const Icon(Icons.add), label: const Text('Entrada'))),
+            const SizedBox(width: 8),
+            Expanded(child: ElevatedButton.icon(onPressed: () => _abrirForm(tipoPadrao: 'gasto'), icon: const Icon(Icons.remove), label: const Text('Gasto'))),
+          ])),
+          const SizedBox(height: 8),
+          SingleChildScrollView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 12), child: Row(children: [
+            for (var i = 0; i < 4; i++)
+              Padding(padding: const EdgeInsets.only(right: 18), child: GestureDetector(onTap: () => setState(() => aba = i), child: Text(['Lançamentos','Resumos','Comparar','Fixas'][i], style: TextStyle(fontSize: 16, fontWeight: aba == i ? FontWeight.bold : FontWeight.normal, color: aba == i ? Theme.of(context).colorScheme.primary : null)))),
+          ])),
+          Expanded(child: aba == 0 ? Column(children: [
+            Padding(padding: const EdgeInsets.all(12), child: TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Buscar...', border: OutlineInputBorder()), onChanged: (v) => setState(() => busca = v))),
+            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              FilterChip(label: const Text('Todos'), selected: filtroTipo == 'todos', onSelected: (_) => setState(() => filtroTipo = 'todos')),
+              const SizedBox(width: 6),
+              FilterChip(label: const Text('Entradas'), selected: filtroTipo == 'entrada', onSelected: (_) => setState(() => filtroTipo = 'entrada')),
+              const SizedBox(width: 6),
+              FilterChip(label: const Text('Gastos'), selected: filtroTipo == 'gasto', onSelected: (_) => setState(() => filtroTipo = 'gasto')),
+            ]),
+            Expanded(child: filtrados.isEmpty ? const Center(child: Text('Nenhum lançamento neste mês')) : ListView.builder(itemCount: filtrados.length, itemBuilder: (_, i) => GestureDetector(onTap: () => _abrirForm(editar: filtrados[i]), child: _item(filtrados[i])))),
+          ]) : aba == 1 ? SingleChildScrollView(padding: const EdgeInsets.all(12), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('📊 Gastos por categoria', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            if (porCategoria.isEmpty) const Text('Sem gastos neste mês'),
+            ...porCategoria.entries.map((e) => Padding(padding: const EdgeInsets.only(bottom: 10), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text(e.key), Text(fmtV(e.value))]), const SizedBox(height: 4), LinearProgressIndicator(value: e.value / maxCat, minHeight: 14, borderRadius: BorderRadius.circular(8))]))),
+            const SizedBox(height: 16),
+            const Text('💳 Gastos por forma de pagamento', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            ...porPagamento.entries.map((e) => ListTile(title: Text(e.key), trailing: Text(fmtV(e.value), style: const TextStyle(fontWeight: FontWeight.bold)))),
+          ])) : aba == 2 ? SingleChildScrollView(padding: const EdgeInsets.all(12), child: Column(children: [
+            Text('Comparando ${nomeMes(mesAnterior)} x ${nomeMes(mesAtual)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            const SizedBox(height: 12),
+            Card(child: ListTile(title: const Text('Entradas'), subtitle: Text('${nomeMes(mesAnterior)}: ${fmtV(antEntr)}'), trailing: Text(fmtV(atualEntr), style: const TextStyle(fontWeight: FontWeight.bold)))),
+            Card(child: ListTile(title: const Text('Gastos'), subtitle: Text('${nomeMes(mesAnterior)}: ${fmtV(antGas)}'), trailing: Text(fmtV(atualGas), style: const TextStyle(fontWeight: FontWeight.bold)))),
+            const SizedBox(height: 12),
+            Text(atualGas > antGas ? '⚠️ Você gastou ${fmtV(atualGas - antGas)} A MAIS que mês passado' : '✅ Você gastou ${fmtV(antGas - atualGas)} A MENOS que mês passado', textAlign: TextAlign.center, style: const TextStyle(fontSize: 16)),
+          ])) : Column(children: [
+  Padding(
+    padding: const EdgeInsets.all(12),
+    child: SizedBox(width: double.infinity, child: ElevatedButton.icon(onPressed: () => _abrirFormFixa(), icon: const Icon(Icons.add), label: const Text('Nova fixa'))),
+  ),
+  Expanded(
+    child: fixas.isEmpty
+      ? const Center(child: Text('Nenhuma conta fixa.\nToque em Nova fixa para criar.'))
+      : ListView.builder(
+          itemCount: fixas.length,
+          itemBuilder: (_, i) {
+            final f = fixas[i];
+            return ListTile(
+              title: Text('${f.descricao} - todo dia ${f.diaVencimento}'),
+              subtitle: Text('${f.categoria} - ${f.pagamento}'),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(fmtV(f.valor)),
+                  IconButton(
+                    icon: const Icon(Icons.delete, color: Colors.red),
+                    onPressed: () {
+                      setState(() { fixas.remove(f); todos.removeWhere((e) => e.fixa && e.descricao == f.descricao); });
+                      _salvar(); _salvarFixas();
+                    },
+                  ),
+                ],
+              ),
+              onTap: () => _abrirFormFixa(editar: f),
+            );
+          },
+        ),
+  ),
+])),
+]),
+        Positioned(right: 16, bottom: 16, child: FloatingActionButton(onPressed: () => _abrirForm(), child: const Icon(Icons.add))),
+      ]),
     );
   }
 }
