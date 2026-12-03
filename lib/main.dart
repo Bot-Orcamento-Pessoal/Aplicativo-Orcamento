@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -12,6 +14,10 @@ Future<void> main() async {
   await Notificacoes.iniciar();
   runApp(const MeuApp());
 }
+
+// avisos entre as abas
+final ValueNotifier<int> orcamentoMudou = ValueNotifier<int>(0); // orçamento salvou algo
+final ValueNotifier<int> dadosRestaurados = ValueNotifier<int>(0); // backup restaurado
 
 // =====================================================
 //  FUNÇÕES AUXILIARES (acentos, valores e datas)
@@ -94,6 +100,7 @@ class Lancamento {
   String? fixaId; // se veio de uma despesa/entrada fixa
   bool pendente; // true = valor estimado, falta confirmar
   bool pago; // false = despesa ainda a pagar (não desconta do saldo)
+  double? valorPrevisto; // valor antes de pagar (fixa de valor variável), usado para desfazer o pagamento
 
   Lancamento({
     required this.descricao,
@@ -105,6 +112,7 @@ class Lancamento {
     this.fixaId,
     this.pendente = false,
     this.pago = true,
+    this.valorPrevisto,
   });
 
   Map<String, dynamic> toJson() => {
@@ -117,6 +125,7 @@ class Lancamento {
         'fixaId': fixaId,
         'pendente': pendente,
         'pago': pago,
+        'valorPrevisto': valorPrevisto,
       };
 
   factory Lancamento.fromJson(Map<String, dynamic> j) => Lancamento(
@@ -129,6 +138,7 @@ class Lancamento {
         fixaId: j['fixaId']?.toString(),
         pendente: j['pendente'] == true,
         pago: j['pago'] != false,
+        valorPrevisto: j['valorPrevisto'] == null ? null : double.tryParse(j['valorPrevisto'].toString()),
       );
 }
 
@@ -146,6 +156,10 @@ class Fixa {
   String inicio; // primeiro mês (aaaa-mm)
   int meses; // por quantos meses (0 = sem fim)
   List<String> gerados; // meses que já foram lançados
+  int nid; // número usado nas notificações desta fixa
+  bool avisar; // avisar no celular antes do vencimento (opcional)
+  List<int> avisoDias; // quantos dias antes (0 = no dia)
+  int avisoHora; // hora do aviso em minutos desde 00:00 (540 = 09:00)
 
   Fixa({
     required this.id,
@@ -160,7 +174,12 @@ class Fixa {
     required this.inicio,
     this.meses = 0,
     List<String>? gerados,
-  }) : gerados = gerados ?? [];
+    this.nid = 0,
+    this.avisar = false,
+    List<int>? avisoDias,
+    this.avisoHora = 540,
+  })  : gerados = gerados ?? [],
+        avisoDias = avisoDias ?? [0, 1];
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -175,6 +194,10 @@ class Fixa {
         'inicio': inicio,
         'meses': meses,
         'gerados': gerados,
+        'nid': nid,
+        'avisar': avisar,
+        'avisoDias': avisoDias,
+        'avisoHora': avisoHora,
       };
 
   factory Fixa.fromJson(Map<String, dynamic> j) => Fixa(
@@ -190,7 +213,328 @@ class Fixa {
         inicio: (j['inicio'] ?? _chaveMes(DateTime.now())).toString(),
         meses: int.tryParse((j['meses'] ?? 0).toString()) ?? 0,
         gerados: (j['gerados'] is List) ? (j['gerados'] as List).map((e) => e.toString()).toList() : <String>[],
+        nid: int.tryParse((j['nid'] ?? 0).toString()) ?? 0,
+        avisar: j['avisar'] == true,
+        avisoDias: (j['avisoDias'] is List) ? (j['avisoDias'] as List).map((e) => int.tryParse(e.toString()) ?? 0).toList() : <int>[0, 1],
+        avisoHora: int.tryParse((j['avisoHora'] ?? 540).toString()) ?? 540,
       );
+}
+
+// =====================================================
+//  CONTAS A PAGAR (despesas fixas) - usado na Agenda e nos avisos
+// =====================================================
+
+class ContaFixa {
+  final String descricao;
+  final String? fixaId;
+  final DateTime venc; // só a data
+  final double valor;
+  final bool pago;
+  final bool estimado; // valor ainda não confirmado
+  final bool projetada; // ainda não virou lançamento (mês futuro)
+  ContaFixa({
+    required this.descricao,
+    this.fixaId,
+    required this.venc,
+    required this.valor,
+    required this.pago,
+    this.estimado = false,
+    this.projetada = false,
+  });
+}
+
+// Junta as despesas fixas já lançadas com as dos próximos meses (projeção)
+List<ContaFixa> _contasDasFixas(List<Fixa> fixas, List<Lancamento> todos, {int mesesAFrente = 6}) {
+  final r = <ContaFixa>[];
+  for (final l in todos) {
+    if (l.tipo != 'gasto' || l.fixaId == null) continue;
+    final d = DateTime.tryParse(l.data) ?? DateTime.now();
+    r.add(ContaFixa(
+      descricao: l.descricao,
+      fixaId: l.fixaId,
+      venc: DateTime(d.year, d.month, d.day),
+      valor: l.valor,
+      pago: l.pago,
+      estimado: l.pendente,
+    ));
+  }
+  final agora = DateTime.now();
+  for (final f in fixas) {
+    if (f.tipo == 'entrada' || !f.ativa) continue;
+    var restante = f.meses > 0 ? f.meses - f.gerados.length : 1000000;
+    for (var off = 0; off <= mesesAFrente; off++) {
+      final m = DateTime(agora.year, agora.month + off, 1);
+      final chave = _chaveMes(m);
+      if (f.gerados.contains(chave)) continue;
+      if (chave.compareTo(f.inicio) < 0) continue;
+      if (restante <= 0) break;
+      restante--;
+      final ultimo = DateTime(m.year, m.month + 1, 0).day;
+      final dia = f.dia > ultimo ? ultimo : f.dia;
+      r.add(ContaFixa(
+        descricao: f.descricao,
+        fixaId: f.id,
+        venc: DateTime(m.year, m.month, dia),
+        valor: f.valor,
+        pago: false,
+        estimado: !f.valorFixo,
+        projetada: true,
+      ));
+    }
+  }
+  r.sort((a, b) => a.venc.compareTo(b.venc));
+  return r;
+}
+
+String _fmtReais(double v) {
+  final neg = v < 0;
+  final partes = v.abs().toStringAsFixed(2).split('.');
+  final inteiro = partes[0].replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (m) => '.');
+  return '${neg ? '-' : ''}R\$ $inteiro,${partes[1]}';
+}
+
+// =====================================================
+//  BACKUP E RESTAURAÇÃO
+// =====================================================
+
+class Backup {
+  static const List<String> _chavesTexto = ['lancamentos', 'fixas', 'limites', 'agenda', 'notas'];
+  static const List<String> _chavesInt = ['agenda_prox_id', 'fixa_prox_nid'];
+
+  static Future<String> gerarTexto() async {
+    final p = await SharedPreferences.getInstance();
+    final dados = <String, dynamic>{};
+    for (final k in _chavesTexto) {
+      final v = p.getString(k);
+      if (v != null) dados[k] = v;
+    }
+    for (final k in _chavesInt) {
+      final v = p.getInt(k);
+      if (v != null) dados[k] = v;
+    }
+    final noturno = p.getBool('noturno');
+    if (noturno != null) dados['noturno'] = noturno;
+    return const JsonEncoder.withIndent('  ').convert({
+      'app': 'meu_organizador',
+      'versao': 1,
+      'criado_em': DateTime.now().toIso8601String(),
+      'dados': dados,
+    });
+  }
+
+  static Future<void> marcarFeito() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString('ultimo_backup', DateTime.now().toIso8601String());
+  }
+
+  static Future<String?> ultimoBackup() async {
+    final p = await SharedPreferences.getInstance();
+    final s = p.getString('ultimo_backup');
+    final d = s == null ? null : DateTime.tryParse(s);
+    if (d == null) return null;
+    return '${_dd(d)} às ${_hhmm(d)}';
+  }
+
+  // Devolve null se deu certo, ou o texto do problema
+  static Future<String?> restaurar(String texto) async {
+    try {
+      final j = jsonDecode(texto);
+      if (j is! Map || j['app'] != 'meu_organizador' || j['dados'] is! Map) {
+        return 'Esse texto/arquivo não parece ser um backup do app.';
+      }
+      final dados = Map<String, dynamic>.from(j['dados'] as Map);
+      for (final k in _chavesTexto) {
+        final v = dados[k];
+        if (v == null) continue;
+        if (v is! String) return 'Backup com dados inválidos ($k).';
+        final x = jsonDecode(v);
+        if (k == 'limites') {
+          if (x is! Map) return 'Backup com dados inválidos ($k).';
+        } else if (x is! List) {
+          return 'Backup com dados inválidos ($k).';
+        }
+      }
+      final p = await SharedPreferences.getInstance();
+      // avisos antigos saem; cada aba agenda os novos depois de recarregar
+      await Notificacoes.cancelarTudo();
+      for (final k in _chavesTexto) {
+        final v = dados[k];
+        if (v is String) {
+          await p.setString(k, v);
+        } else {
+          await p.remove(k);
+        }
+      }
+      for (final k in _chavesInt) {
+        final v = dados[k];
+        if (v is int) {
+          await p.setInt(k, v);
+        } else {
+          await p.remove(k);
+        }
+      }
+      if (dados['noturno'] is bool) await p.setBool('noturno', dados['noturno'] as bool);
+      dadosRestaurados.value++;
+      return null;
+    } catch (_) {
+      return 'Não consegui ler o backup. O arquivo está completo?';
+    }
+  }
+}
+
+Future<void> abrirBackup(BuildContext context) async {
+  final ultimo = await Backup.ultimoBackup();
+  if (!context.mounted) return;
+  showModalBottomSheet(
+    context: context,
+    builder: (ctx) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
+            child: Align(alignment: Alignment.centerLeft, child: Text('Backup dos dados', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold))),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(ultimo == null ? 'Você ainda não fez nenhum backup.' : 'Último backup: $ultimo', style: const TextStyle(fontSize: 13)),
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.save_alt),
+            title: const Text('Salvar backup em arquivo'),
+            subtitle: const Text('Orçamento, fixas, agenda e notas'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _salvarBackupArquivo(context);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.copy),
+            title: const Text('Copiar backup como texto'),
+            subtitle: const Text('Depois cole em um lugar seguro (e-mail, nuvem...)'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _copiarBackup(context);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.restore),
+            title: const Text('Restaurar de um arquivo'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _restaurarDeArquivo(context);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.content_paste),
+            title: const Text('Restaurar colando o texto'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _restaurarColando(context);
+            },
+          ),
+          const SizedBox(height: 8),
+        ],
+      ),
+    ),
+  );
+}
+
+Future<void> _salvarBackupArquivo(BuildContext context) async {
+  final msg = ScaffoldMessenger.of(context);
+  final texto = await Backup.gerarTexto();
+  final d = DateTime.now();
+  final nome = 'backup_organizador_${d.year}${_two(d.month)}${_two(d.day)}.json';
+  try {
+    final caminho = await FilePicker.platform.saveFile(
+      dialogTitle: 'Salvar backup',
+      fileName: nome,
+      bytes: Uint8List.fromList(utf8.encode(texto)),
+    );
+    if (caminho == null) {
+      msg.showSnackBar(const SnackBar(content: Text('Backup cancelado')));
+      return;
+    }
+    await Backup.marcarFeito();
+    msg.showSnackBar(const SnackBar(content: Text('Backup salvo ✅')));
+  } catch (_) {
+    await Clipboard.setData(ClipboardData(text: texto));
+    await Backup.marcarFeito();
+    msg.showSnackBar(const SnackBar(content: Text('Não consegui salvar o arquivo, então copiei o backup como texto. Cole em um lugar seguro.')));
+  }
+}
+
+Future<void> _copiarBackup(BuildContext context) async {
+  final msg = ScaffoldMessenger.of(context);
+  final texto = await Backup.gerarTexto();
+  await Clipboard.setData(ClipboardData(text: texto));
+  await Backup.marcarFeito();
+  msg.showSnackBar(const SnackBar(content: Text('Backup copiado ✅ Cole em um lugar seguro (e-mail, nuvem...)')));
+}
+
+Future<void> _restaurarDeArquivo(BuildContext context) async {
+  final msg = ScaffoldMessenger.of(context);
+  try {
+    final r = await FilePicker.platform.pickFiles(type: FileType.any, withData: true);
+    if (r == null || r.files.isEmpty) return;
+    final bytes = r.files.single.bytes;
+    if (bytes == null) {
+      msg.showSnackBar(const SnackBar(content: Text('Não consegui ler esse arquivo')));
+      return;
+    }
+    final texto = utf8.decode(bytes, allowMalformed: true);
+    if (!context.mounted) return;
+    await _confirmarRestauro(context, texto);
+  } catch (_) {
+    msg.showSnackBar(const SnackBar(content: Text('Erro ao abrir o arquivo')));
+  }
+}
+
+Future<void> _restaurarColando(BuildContext context) async {
+  final ctrl = TextEditingController();
+  final area = await Clipboard.getData('text/plain');
+  final colado = area?.text;
+  if (colado != null && colado.contains('meu_organizador')) ctrl.text = colado;
+  if (!context.mounted) return;
+  final texto = await showDialog<String>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Colar backup'),
+      content: TextField(
+        controller: ctrl,
+        maxLines: 6,
+        decoration: const InputDecoration(hintText: 'Cole aqui o texto do backup', border: OutlineInputBorder()),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+        TextButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('Continuar')),
+      ],
+    ),
+  );
+  if (texto == null || texto.trim().isEmpty) return;
+  if (!context.mounted) return;
+  await _confirmarRestauro(context, texto);
+}
+
+Future<void> _confirmarRestauro(BuildContext context, String texto) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Restaurar backup?'),
+      content: const Text('Isso SUBSTITUI todos os dados atuais (orçamento, fixas, agenda e notas) pelos do backup.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+        TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Restaurar')),
+      ],
+    ),
+  );
+  if (ok != true) return;
+  final erro = await Backup.restaurar(texto);
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(erro ?? 'Backup restaurado ✅')));
 }
 
 // =====================================================
@@ -210,6 +554,13 @@ class _MeuAppState extends State<MeuApp> {
   void initState() {
     super.initState();
     _carregarTema();
+    dadosRestaurados.addListener(_carregarTema);
+  }
+
+  @override
+  void dispose() {
+    dadosRestaurados.removeListener(_carregarTema);
+    super.dispose();
   }
 
   Future<void> _carregarTema() async {
@@ -259,6 +610,10 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
   List<Lancamento> todos = [];
   List<Fixa> fixas = [];
   Map<String, double> limites = {}; // categoria -> limite mensal
+  int proxNidFixa = 1;
+  bool _reagendandoAvisos = false;
+  bool _avisosPendentes = false;
+  String _assinaturaAvisos = '';
   DateTime mesAtual = DateTime(DateTime.now().year, DateTime.now().month, 1);
   String busca = '';
   String filtroTipo = 'todos';
@@ -266,7 +621,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
   final textoCtrl = TextEditingController();
   final chatCtrl = ScrollController();
   // 0 = Assistente, 1 = Aplicativo
-  int modo = 0;
+  int modo = 1;
   List<String> conversa = ['🤖 Oi! Me fala o gasto como você fala.\nEx: almoço 35 #viagem ontem cartão'];
 
   final categorias = ['Mercado', 'Alimentação', 'Combustível', 'Manutenção', 'Transporte', 'Saúde', 'Lazer', 'Compras', 'Casa', 'Educação', 'Viagem', 'Outros', 'Salário'];
@@ -293,11 +648,13 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
   void initState() {
     super.initState();
     tabCtrl = TabController(length: 4, vsync: this);
+    dadosRestaurados.addListener(_aoRestaurar);
     _carregar();
   }
 
   @override
   void dispose() {
+    dadosRestaurados.removeListener(_aoRestaurar);
     tabCtrl.dispose();
     textoCtrl.dispose();
     chatCtrl.dispose();
@@ -306,8 +663,15 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
 
   // ---------- SALVAR / CARREGAR ----------
 
-  Future<void> _carregar() async {
+  void _aoRestaurar() {
+    _carregar(primeira: false);
+  }
+
+  Future<void> _carregar({bool primeira = true}) async {
     final p = await SharedPreferences.getInstance();
+    todos = <Lancamento>[];
+    fixas = <Fixa>[];
+    limites = <String, double>{};
     try {
       final s = p.getString('lancamentos');
       if (s != null) {
@@ -327,18 +691,34 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
         limites = m.map((k, v) => MapEntry(k, double.tryParse(v.toString()) ?? 0));
       }
     } catch (_) {}
+    proxNidFixa = p.getInt('fixa_prox_nid') ?? 1;
+    for (final f in fixas) {
+      if (f.nid >= proxNidFixa) proxNidFixa = f.nid + 1;
+    }
+    var nidMudou = false;
+    for (final f in fixas) {
+      if (f.nid <= 0) {
+        f.nid = proxNidFixa;
+        proxNidFixa++;
+        nidMudou = true;
+      }
+    }
     final mudou = _gerarFixas();
-    if (mudou) await _salvar();
+    if (mudou || nidMudou) await _salvar();
     if (mounted) {
       setState(() {});
-      _lembreteInicial();
+      if (primeira) _lembreteInicial();
     }
+    await _reagendarAvisosFixas(forcar: true);
   }
 
   Future<void> _salvar() async {
     final p = await SharedPreferences.getInstance();
     await p.setString('lancamentos', jsonEncode(todos.map((e) => e.toJson()).toList()));
     await p.setString('fixas', jsonEncode(fixas.map((e) => e.toJson()).toList()));
+    await p.setInt('fixa_prox_nid', proxNidFixa);
+    orcamentoMudou.value++;
+    _reagendarAvisosFixas();
   }
 
   Future<void> _salvarLimites() async {
@@ -462,6 +842,81 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
       }
     }
     return mudou;
+  }
+
+  // ---------- AVISOS DAS DESPESAS FIXAS (notificação opcional) ----------
+
+  int _idAviso(Fixa f, int deslocMes, int k) => 1100000000 + f.nid * 1000 + deslocMes * 10 + k;
+
+  List<int> _idsPossiveis(Fixa f) => [
+        for (var m = 0; m <= 6; m++)
+          for (var k = 0; k < 10; k++) _idAviso(f, m, k),
+      ];
+
+  // Lista dos avisos que devem existir agora (só de contas ainda não pagas)
+  List<Map<String, dynamic>> _planoAvisos() {
+    final plano = <Map<String, dynamic>>[];
+    final usados = <int>{};
+    final agora = DateTime.now();
+    final contas = _contasDasFixas(fixas, todos, mesesAFrente: 6);
+    for (final c in contas) {
+      if (c.pago || c.fixaId == null) continue;
+      final f = _fixaPorId(c.fixaId);
+      if (f == null || !f.avisar || f.nid <= 0) continue;
+      final desloc = (c.venc.year - agora.year) * 12 + c.venc.month - agora.month;
+      if (desloc < 0 || desloc > 6) continue;
+      final dias = [...f.avisoDias];
+      dias.sort();
+      for (var i = 0; i < dias.length && i < 10; i++) {
+        final k = dias[i];
+        final quando = DateTime(c.venc.year, c.venc.month, c.venc.day - k, f.avisoHora ~/ 60, f.avisoHora % 60);
+        if (!quando.isAfter(agora)) continue;
+        final id = _idAviso(f, desloc, i);
+        if (!usados.add(id)) continue;
+        final quandoTxt = k == 0 ? 'vence hoje' : (k == 1 ? 'vence amanhã' : 'vence em $k dias');
+        plano.add({
+          'id': id,
+          'quando': quando.millisecondsSinceEpoch,
+          'titulo': '💸 ${c.descricao} $quandoTxt',
+          'corpo': '${_fmtReais(c.valor)}${c.estimado ? ' (valor estimado)' : ''} • vencimento ${_ddmm(c.venc)}',
+        });
+      }
+    }
+    return plano;
+  }
+
+  Future<void> _reagendarAvisosFixas({bool forcar = false}) async {
+    if (!Notificacoes.pronto) return;
+    if (_reagendandoAvisos) {
+      _avisosPendentes = true;
+      return;
+    }
+    _reagendandoAvisos = true;
+    var forca = forcar;
+    try {
+      do {
+        _avisosPendentes = false;
+        final plano = _planoAvisos();
+        final assinatura = jsonEncode(plano);
+        if (forca || assinatura != _assinaturaAvisos) {
+          for (final f in fixas) {
+            if (f.nid > 0) await Notificacoes.cancelarIds(_idsPossiveis(f));
+          }
+          for (final a in plano) {
+            await Notificacoes.agendar(
+              id: a['id'] as int,
+              titulo: a['titulo'] as String,
+              corpo: a['corpo'] as String,
+              quando: DateTime.fromMillisecondsSinceEpoch(a['quando'] as int),
+            );
+          }
+          _assinaturaAvisos = assinatura;
+          forca = false;
+        }
+      } while (_avisosPendentes);
+    } finally {
+      _reagendandoAvisos = false;
+    }
   }
 
   // ---------- VENCIMENTOS E LEMBRETES ----------
@@ -754,6 +1209,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
       if (l == null) {
         conversa.add('🤖 Não achei o valor. Tenta: almoço 35');
       } else if (existente != null) {
+        if (existente.pendente) existente.valorPrevisto = existente.valor;
         existente.valor = l.valor;
         existente.pago = true;
         existente.pendente = false;
@@ -926,7 +1382,6 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
 
   Future<void> _pagar(Lancamento e) async {
     final valorAntes = e.valor;
-    final pendenteAntes = e.pendente;
     if (e.pendente) {
       // valor muda todo mês: confirma quanto foi pago
       final ctrl = TextEditingController(text: e.valor.toStringAsFixed(2).replaceAll('.', ','));
@@ -954,6 +1409,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
       );
       if (novoValor == null || !mounted) return;
       setState(() {
+        e.valorPrevisto = valorAntes;
         e.valor = novoValor;
         e.pendente = false;
         e.pago = true;
@@ -971,16 +1427,43 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
       content: Text('"${e.descricao}" pago ✅$extra'),
       action: SnackBarAction(
         label: 'Desfazer',
-        onPressed: () {
-          setState(() {
-            e.pago = false;
-            e.valor = valorAntes;
-            e.pendente = pendenteAntes;
-          });
-          _salvar();
-        },
+        onPressed: () => _reabrirPagamento(e),
       ),
     ));
+  }
+
+  // Volta a despesa para "a pagar" (para quando pagou a errada)
+  void _reabrirPagamento(Lancamento e) {
+    setState(() {
+      e.pago = false;
+      final prev = e.valorPrevisto;
+      if (prev != null) {
+        final f = _fixaPorId(e.fixaId);
+        if (f != null && !f.valorFixo && f.valor == e.valor) f.valor = prev;
+        e.valor = prev;
+        e.pendente = true;
+        e.valorPrevisto = null;
+      }
+    });
+    _salvar();
+  }
+
+  Future<void> _desfazerPagamento(Lancamento e) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Desfazer pagamento?'),
+        content: Text('"${e.descricao}" (${fmtV(e.valor)}) volta para "a pagar" e o valor sai do que foi pago neste mês.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Desfazer pagamento')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    _reabrirPagamento(e);
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('"${e.descricao}" voltou para a pagar')));
   }
 
   // ---------- FORMULÁRIO DE FIXA (despesa ou entrada) ----------
@@ -999,6 +1482,9 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     if (dia < 1 || dia > 31) dia = 1;
     bool valorFixo = editar?.valorFixo ?? true;
     bool ativa = editar?.ativa ?? true;
+    bool avisar = editar?.avisar ?? false;
+    final avisoDias = <int>{...(editar?.avisoDias ?? [0, 1])};
+    int avisoHora = editar?.avisoHora ?? 540;
     DateTime inicioMes = DateTime(agora.year, agora.month, 1);
     String erro = '';
 
@@ -1098,6 +1584,45 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                     value: ativa,
                     onChanged: (v) => setM(() => ativa = v),
                   ),
+                if (tipo == 'gasto') ...[
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('🔔 Avisar no celular (opcional)'),
+                    subtitle: const Text('Notificação antes do vencimento, enquanto não estiver paga.'),
+                    value: avisar,
+                    onChanged: (v) {
+                      setM(() => avisar = v);
+                      if (v) Notificacoes.pedirPermissao();
+                    },
+                  ),
+                  if (avisar) ...[
+                    Wrap(
+                      spacing: 6,
+                      children: [0, 1, 2, 3, 7]
+                          .map((d) => FilterChip(
+                                label: Text(d == 0 ? 'No dia' : (d == 7 ? '1 semana antes' : (d == 1 ? '1 dia antes' : '$d dias antes'))),
+                                selected: avisoDias.contains(d),
+                                onSelected: (v) => setM(() {
+                                  if (v) {
+                                    avisoDias.add(d);
+                                  } else {
+                                    avisoDias.remove(d);
+                                  }
+                                }),
+                              ))
+                          .toList(),
+                    ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text('Horário do aviso: ${_two(avisoHora ~/ 60)}:${_two(avisoHora % 60)}'),
+                      trailing: const Icon(Icons.access_time),
+                      onTap: () async {
+                        final p = await showTimePicker(context: ctx, initialTime: TimeOfDay(hour: avisoHora ~/ 60, minute: avisoHora % 60));
+                        if (p != null) setM(() => avisoHora = p.hour * 60 + p.minute);
+                      },
+                    ),
+                  ],
+                ],
                 if (erro.isNotEmpty) Text(erro, style: const TextStyle(color: Colors.red)),
                 ElevatedButton(
                   onPressed: () {
@@ -1108,6 +1633,9 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                     }
                     var meses = int.tryParse(mesesCtrl.text.trim()) ?? 0;
                     if (meses < 0) meses = 0;
+                    final diasAviso = avisoDias.toList();
+                    diasAviso.sort();
+                    if (diasAviso.isEmpty) diasAviso.add(0);
                     setState(() {
                       if (editar != null) {
                         final antigo = editar.valor;
@@ -1120,6 +1648,9 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                         editar.valorFixo = valorFixo;
                         editar.ativa = ativa;
                         editar.meses = meses;
+                        editar.avisar = tipo == 'gasto' && avisar;
+                        editar.avisoDias = diasAviso;
+                        editar.avisoHora = avisoHora;
                         if (reativou) editar.inicio = _chaveMes(DateTime.now());
                         // atualiza o lançamento deste mês se ele ainda não foi mexido
                         final mesAgora = _chaveMes(DateTime.now());
@@ -1141,7 +1672,12 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                           ativa: true,
                           inicio: _chaveMes(inicioMes),
                           meses: meses,
+                          nid: proxNidFixa,
+                          avisar: tipo == 'gasto' && avisar,
+                          avisoDias: diasAviso,
+                          avisoHora: avisoHora,
                         ));
+                        proxNidFixa++;
                       }
                       _gerarFixas();
                     });
@@ -1173,6 +1709,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     );
     if (ok == true) {
       setState(() => fixas.remove(f));
+      Notificacoes.cancelarIds(_idsPossiveis(f));
       _salvar();
     }
   }
@@ -1355,6 +1892,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
             onPressed: () => widget.onTema(!widget.noturno),
           ),
           IconButton(icon: const Icon(Icons.upload_file), tooltip: 'Importar CSV', onPressed: _importarCSV),
+          IconButton(icon: const Icon(Icons.backup), tooltip: 'Backup', onPressed: () => abrirBackup(context)),
         ],
       ),
       body: Column(
@@ -1556,9 +2094,37 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                                     visualDensity: VisualDensity.compact,
                                     onPressed: () => _excluir(e),
                                   ));
+                                  final fixaPaga = e.fixaId != null && e.tipo == 'gasto' && e.pago;
+                                  final textoSub = '$marca${e.pagamento} • ${e.categoria}\n${fmtD(e.data)}$status$confirmar';
                                   return ListTile(
                                     title: Text(e.descricao),
-                                    subtitle: Text('$marca${e.pagamento} • ${e.categoria}\n${fmtD(e.data)}$status$confirmar'),
+                                    subtitle: fixaPaga
+                                        ? Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(textoSub),
+                                              Wrap(
+                                                crossAxisAlignment: WrapCrossAlignment.center,
+                                                spacing: 6,
+                                                children: [
+                                                  const Icon(Icons.check_circle, color: Colors.green, size: 18),
+                                                  const Text('PAGO', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)),
+                                                  TextButton.icon(
+                                                    style: TextButton.styleFrom(
+                                                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                                                      minimumSize: const Size(0, 30),
+                                                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                                      foregroundColor: Colors.orange.shade800,
+                                                    ),
+                                                    onPressed: () => _desfazerPagamento(e),
+                                                    icon: const Icon(Icons.undo, size: 16),
+                                                    label: const Text('Desfazer pagamento'),
+                                                  ),
+                                                ],
+                                              ),
+                                            ],
+                                          )
+                                        : Text(textoSub),
                                     isThreeLine: true,
                                     trailing: Row(mainAxisSize: MainAxisSize.min, children: botoes),
                                     onTap: () => _abrirForm(editar: e),
@@ -1696,9 +2262,10 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                                   final duracao = f.meses > 0 ? ' • ${f.gerados.length} de ${f.meses} meses' : ' • sem fim';
                                   final estado = !f.ativa ? ' • ⏸ pausada' : (_fixaConcluida(f) ? ' • ✅ concluída' : '');
                                   final diaTxt = ehEntrada ? 'Recebe todo dia ${f.dia}' : 'Vence todo dia ${f.dia}';
+                                  final avisoTxt = (!ehEntrada && f.avisar) ? ' • 🔔 avisa' : '';
                                   return ListTile(
                                     title: Text('$icone ${f.descricao}', style: TextStyle(color: _fixaVigente(f) ? null : Colors.grey)),
-                                    subtitle: Text('$diaTxt • ${f.categoria}\n$infoValor$duracao$estado'),
+                                    subtitle: Text('$diaTxt • ${f.categoria}\n$infoValor$duracao$estado$avisoTxt'),
                                     isThreeLine: true,
                                     trailing: Row(
                                       mainAxisSize: MainAxisSize.min,
@@ -1939,6 +2506,15 @@ class Notificacoes {
     }
   }
 
+  static Future<void> cancelarIds(Iterable<int> ids) async {
+    if (!pronto) return;
+    for (final id in ids) {
+      try {
+        await _plugin.cancel(id: id);
+      } catch (_) {}
+    }
+  }
+
   static Future<void> cancelarTudo() async {
     if (!pronto) return;
     try {
@@ -1971,7 +2547,7 @@ class _TelaRaizState extends State<TelaRaiz> {
         index: aba,
         children: [
           TelaPrincipal(onTema: widget.onTema, noturno: widget.noturno),
-          TelaAgenda(onTema: widget.onTema, noturno: widget.noturno),
+          TelaAgenda(onTema: widget.onTema, noturno: widget.noturno, onAbrirOrcamento: () => setState(() => aba = 0)),
           TelaNotas(onTema: widget.onTema, noturno: widget.noturno),
         ],
       ),
@@ -2016,13 +2592,15 @@ class _PedidoAgenda {
 class TelaAgenda extends StatefulWidget {
   final Function(bool) onTema;
   final bool noturno;
-  const TelaAgenda({super.key, required this.onTema, required this.noturno});
+  final VoidCallback? onAbrirOrcamento;
+  const TelaAgenda({super.key, required this.onTema, required this.noturno, this.onAbrirOrcamento});
   @override
   State<TelaAgenda> createState() => _TelaAgendaState();
 }
 
 class _TelaAgendaState extends State<TelaAgenda> {
   List<Compromisso> itens = [];
+  List<ContaFixa> contas = []; // despesas fixas (vêm do Orçamento)
   int proxNid = 1;
   DateTime mesVisivel = DateTime(DateTime.now().year, DateTime.now().month, 1);
   DateTime diaSel = DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day);
@@ -2045,11 +2623,15 @@ class _TelaAgendaState extends State<TelaAgenda> {
   @override
   void initState() {
     super.initState();
+    orcamentoMudou.addListener(_recarregarContas);
+    dadosRestaurados.addListener(_carregar);
     _carregar();
   }
 
   @override
   void dispose() {
+    orcamentoMudou.removeListener(_recarregarContas);
+    dadosRestaurados.removeListener(_carregar);
     textoCtrl.dispose();
     super.dispose();
   }
@@ -2058,6 +2640,7 @@ class _TelaAgendaState extends State<TelaAgenda> {
 
   Future<void> _carregar() async {
     final p = await SharedPreferences.getInstance();
+    itens = <Compromisso>[];
     try {
       final s = p.getString('agenda');
       if (s != null) {
@@ -2076,6 +2659,7 @@ class _TelaAgendaState extends State<TelaAgenda> {
     }
     if (mounted) setState(() {});
     await _salvar();
+    await _recarregarContas();
     await Notificacoes.pedirPermissao();
     await _reagendarTudo();
   }
@@ -2084,6 +2668,87 @@ class _TelaAgendaState extends State<TelaAgenda> {
     final p = await SharedPreferences.getInstance();
     await p.setString('agenda', jsonEncode(itens.map((e) => e.toJson()).toList()));
     await p.setInt('agenda_prox_id', proxNid);
+  }
+
+  // ---------- CONTAS A PAGAR (vêm da aba Orçamento) ----------
+
+  Future<void> _recarregarContas() async {
+    final p = await SharedPreferences.getInstance();
+    var ls = <Lancamento>[];
+    var fs = <Fixa>[];
+    try {
+      final s = p.getString('lancamentos');
+      if (s != null) ls = (jsonDecode(s) as List).map((e) => Lancamento.fromJson(Map<String, dynamic>.from(e))).toList();
+    } catch (_) {}
+    try {
+      final s = p.getString('fixas');
+      if (s != null) fs = (jsonDecode(s) as List).map((e) => Fixa.fromJson(Map<String, dynamic>.from(e))).toList();
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => contas = _contasDasFixas(fs, ls, mesesAFrente: 12));
+  }
+
+  Widget _tileConta(ContaFixa c, {bool mostrarData = false}) {
+    final h = DateTime.now();
+    final hojeD = DateTime(h.year, h.month, h.day);
+    String status;
+    Color cor;
+    if (c.pago) {
+      status = 'PAGO';
+      cor = Colors.green;
+    } else if (c.venc.isBefore(hojeD)) {
+      status = 'atrasada';
+      cor = Colors.red;
+    } else if (c.venc == hojeD) {
+      status = 'vence hoje';
+      cor = Colors.orange.shade800;
+    } else {
+      status = 'a pagar';
+      cor = Colors.orange.shade800;
+    }
+    final dataTxt = mostrarData ? '${_diaSemanaCurto(c.venc)}, ${_ddmm(c.venc)} • ' : '';
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: ListTile(
+        leading: Icon(c.pago ? Icons.check_circle : Icons.receipt_long, color: cor),
+        title: Text(c.descricao),
+        subtitle: Text('$dataTxt${_fmtReais(c.valor)}${c.estimado ? ' (estimado)' : ''}'),
+        trailing: Text(status, style: TextStyle(color: cor, fontWeight: FontWeight.bold)),
+        onTap: () {
+          if (mostrarData) {
+            setState(() {
+              mesVisivel = DateTime(c.venc.year, c.venc.month, 1);
+              diaSel = c.venc;
+            });
+          } else {
+            _aviso('Para pagar ou desfazer, use a aba Orçamento (modo Aplicativo > Lançamentos)');
+            widget.onAbrirOrcamento?.call();
+          }
+        },
+      ),
+    );
+  }
+
+  Widget _legenda() {
+    Widget item(Color c, String t) => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(width: 10, height: 10, decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
+            const SizedBox(width: 4),
+            Text(t, style: const TextStyle(fontSize: 11)),
+          ],
+        );
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Wrap(
+        spacing: 12,
+        children: [
+          item(Colors.orange.shade400, 'compromisso'),
+          item(Colors.red.shade300, 'conta a pagar'),
+          item(Colors.green.shade300, 'conta paga'),
+        ],
+      ),
+    );
   }
 
   // ---------- NOTIFICAÇÕES ----------
@@ -2111,9 +2776,8 @@ class _TelaAgendaState extends State<TelaAgenda> {
   }
 
   Future<void> _reagendarTudo() async {
-    await Notificacoes.cancelarTudo();
     for (final c in itens) {
-      await _agendarNotifs(c, limpar: false);
+      await _agendarNotifs(c);
     }
   }
 
@@ -2697,7 +3361,7 @@ class _TelaAgendaState extends State<TelaAgenda> {
 
   // ---------- CALENDÁRIO ----------
 
-  Widget _calendario(Map<String, List<Compromisso>> porDia) {
+  Widget _calendario(Map<String, List<Compromisso>> porDia, Map<String, List<ContaFixa>> contasPorDia) {
     final cs = Theme.of(context).colorScheme;
     final hoje = DateTime.now();
     final primeiro = DateTime(mesVisivel.year, mesVisivel.month, 1);
@@ -2714,7 +3378,11 @@ class _TelaAgendaState extends State<TelaAgenda> {
           continue;
         }
         final dia = DateTime(mesVisivel.year, mesVisivel.month, n);
-        final temEv = porDia.containsKey(_chaveDia(dia));
+        final chaveD = _chaveDia(dia);
+        final temEv = porDia.containsKey(chaveD);
+        final listaContas = contasPorDia[chaveD] ?? <ContaFixa>[];
+        final temPend = listaContas.any((c) => !c.pago);
+        final temPaga = listaContas.isNotEmpty && !temPend;
         final sel = _mesmoDia(dia, diaSel);
         final ehHoje = _mesmoDia(dia, hoje);
         Color? fundo;
@@ -2724,6 +3392,12 @@ class _TelaAgendaState extends State<TelaAgenda> {
           corTxt = cs.onPrimary;
         } else if (temEv) {
           fundo = Colors.orange.shade400;
+          corTxt = Colors.black;
+        } else if (temPend) {
+          fundo = Colors.red.shade300;
+          corTxt = Colors.black;
+        } else if (temPaga) {
+          fundo = Colors.green.shade300;
           corTxt = Colors.black;
         }
         celulas.add(Expanded(
@@ -2745,13 +3419,13 @@ class _TelaAgendaState extends State<TelaAgenda> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text('$n', style: TextStyle(color: corTxt, fontWeight: (temEv || sel || ehHoje) ? FontWeight.bold : FontWeight.normal)),
-                      if (temEv)
+                      Text('$n', style: TextStyle(color: corTxt, fontWeight: (temEv || listaContas.isNotEmpty || sel || ehHoje) ? FontWeight.bold : FontWeight.normal)),
+                      if (temEv || listaContas.isNotEmpty)
                         Container(
                           width: 5,
                           height: 5,
                           margin: const EdgeInsets.only(top: 1),
-                          decoration: BoxDecoration(color: corTxt, shape: BoxShape.circle),
+                          decoration: BoxDecoration(color: (temEv && temPend) ? Colors.red.shade900 : corTxt, shape: BoxShape.circle),
                         ),
                     ],
                   ),
@@ -2805,6 +3479,7 @@ class _TelaAgendaState extends State<TelaAgenda> {
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Column(children: linhas),
           ),
+          _legenda(),
         ],
       ),
     );
@@ -2893,6 +3568,12 @@ class _TelaAgendaState extends State<TelaAgenda> {
     final doDia = porDia[_chaveDia(diaSel)] ?? <Compromisso>[];
     final proximos = itens.where((c) => c.quando.isAfter(agora) && !_mesmoDia(c.quando, diaSel)).toList();
     proximos.sort((a, b) => a.inicio.compareTo(b.inicio));
+    final contasPorDia = <String, List<ContaFixa>>{};
+    for (final c in contas) {
+      contasPorDia.putIfAbsent(_chaveDia(c.venc), () => <ContaFixa>[]).add(c);
+    }
+    final contasDoDia = contasPorDia[_chaveDia(diaSel)] ?? <ContaFixa>[];
+    final proxContas = contas.where((c) => !c.pago && !_mesmoDia(c.venc, diaSel)).toList();
 
     return Scaffold(
       appBar: AppBar(
@@ -2902,12 +3583,13 @@ class _TelaAgendaState extends State<TelaAgenda> {
             icon: Icon(widget.noturno ? Icons.light_mode : Icons.dark_mode),
             onPressed: () => widget.onTema(!widget.noturno),
           ),
+          IconButton(icon: const Icon(Icons.backup), tooltip: 'Backup', onPressed: () => abrirBackup(context)),
           IconButton(icon: const Icon(Icons.notifications_active_outlined), tooltip: 'Testar notificação', onPressed: _testarNotificacao),
         ],
       ),
       body: Column(
         children: [
-          if (!tecladoAberto) _calendario(porDia),
+          if (!tecladoAberto) _calendario(porDia, contasPorDia),
           Expanded(
             child: ListView(
               padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
@@ -2917,25 +3599,33 @@ class _TelaAgendaState extends State<TelaAgenda> {
                   children: [
                     Expanded(
                       child: Text(
-                        '${_diasLongos[diaSel.weekday - 1]}, ${_ddmm(diaSel)}${doDia.isEmpty ? '' : ' • ${doDia.length} compromisso(s)'}',
+                        '${_diasLongos[diaSel.weekday - 1]}, ${_ddmm(diaSel)}${(doDia.length + contasDoDia.length) == 0 ? '' : ' • ${doDia.length + contasDoDia.length} item(ns)'}',
                         style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                       ),
                     ),
                     TextButton.icon(onPressed: () => _abrirForm(dia: diaSel), icon: const Icon(Icons.add, size: 18), label: const Text('Agendar')),
                   ],
                 ),
-                if (doDia.isEmpty)
+                if (doDia.isEmpty && contasDoDia.isEmpty)
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 8),
                     child: Text('Nada marcado neste dia.'),
                   ),
                 ...doDia.map((c) => _tile(c)),
+                ...contasDoDia.map((c) => _tileConta(c)),
                 if (proximos.isNotEmpty) ...[
                   const Padding(
                     padding: EdgeInsets.only(top: 12, bottom: 6),
                     child: Text('Próximos compromissos', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
                   ),
                   ...proximos.take(5).map((c) => _tile(c, mostrarData: true)),
+                ],
+                if (proxContas.isNotEmpty) ...[
+                  const Padding(
+                    padding: EdgeInsets.only(top: 12, bottom: 6),
+                    child: Text('Próximas contas a pagar', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                  ),
+                  ...proxContas.take(5).map((c) => _tileConta(c, mostrarData: true)),
                 ],
               ],
             ),
@@ -2988,11 +3678,13 @@ class _TelaNotasState extends State<TelaNotas> {
   @override
   void initState() {
     super.initState();
+    dadosRestaurados.addListener(_carregar);
     _carregar();
   }
 
   @override
   void dispose() {
+    dadosRestaurados.removeListener(_carregar);
     if (_deb?.isActive ?? false) {
       _deb!.cancel();
       _salvar();
@@ -3002,6 +3694,7 @@ class _TelaNotasState extends State<TelaNotas> {
 
   Future<void> _carregar() async {
     final p = await SharedPreferences.getInstance();
+    notas = <Nota>[];
     try {
       final s = p.getString('notas');
       if (s != null) {
@@ -3197,6 +3890,7 @@ class _TelaNotasState extends State<TelaNotas> {
       appBar: AppBar(
         title: const Text('Notas'),
         actions: [
+          IconButton(icon: const Icon(Icons.backup), tooltip: 'Backup', onPressed: () => abrirBackup(context)),
           IconButton(
             icon: Icon(widget.noturno ? Icons.light_mode : Icons.dark_mode),
             onPressed: () => widget.onTema(!widget.noturno),
