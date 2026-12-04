@@ -1934,7 +1934,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
         ],
       ),
             body: Padding(
-        padding: EdgeInsets.only(bottom: (modo == 1 && !tecladoAberto) ? 100 : 0),
+        padding: EdgeInsets.only(bottom: (modo == 1 && !tecladoAberto) ? 16 : 0),
         child: Column(
         children: [
           // SELETOR DE MODO - ASSISTENTE / APLICATIVO
