@@ -273,6 +273,7 @@ class TelaAgenda extends StatefulWidget {
 class _TelaAgendaState extends State<TelaAgenda> {
   List<Compromisso> itens = [];
   List<ContaFixa> contas = []; // despesas fixas (vêm do Orçamento)
+  bool mesAberto = false; // false = só a semana; true = mês inteiro
   bool resumoAtivo = false;
   int resumoHora = 420; // 07:00
   bool _resumoOcupado = false;
@@ -1268,6 +1269,139 @@ class _TelaAgendaState extends State<TelaAgenda> {
 
   // ---------- CALENDÁRIO ----------
 
+    void _mudarSemana(int d) {
+    setState(() {
+      diaSel = DateTime(diaSel.year, diaSel.month, diaSel.day + 7 * d);
+      mesVisivel = DateTime(diaSel.year, diaSel.month, 1);
+    });
+  }
+
+  void _abrirMes() {
+    setState(() {
+      mesVisivel = DateTime(diaSel.year, diaSel.month, 1);
+      mesAberto = true;
+    });
+  }
+
+  // Faixa só com a semana do dia selecionado. Puxe para baixo (ou toque na barrinha) para abrir o mês inteiro.
+  Widget _semana(Map<String, List<Compromisso>> porDia, Map<String, List<ContaFixa>> contasPorDia) {
+    final cs = Theme.of(context).colorScheme;
+    final hoje = DateTime.now();
+    final inicio = DateTime(diaSel.year, diaSel.month, diaSel.day - (diaSel.weekday % 7));
+    final dias = [for (var i = 0; i < 7; i++) DateTime(inicio.year, inicio.month, inicio.day + i)];
+    final rotulo = '${_mesmoDia(diaSel, hoje) ? 'Hoje · ' : ''}${_diasLongos[diaSel.weekday - 1]}, ${diaSel.day} de ${_nomesMeses[diaSel.month - 1].toLowerCase()}';
+    final celulas = <Widget>[];
+    for (final dia in dias) {
+      final chaveD = _chaveDia(dia);
+      final temEv = porDia.containsKey(chaveD);
+      final listaContas = contasPorDia[chaveD] ?? <ContaFixa>[];
+      final temPend = listaContas.any((c) => !c.pago);
+      final temPaga = listaContas.isNotEmpty && !temPend;
+      final sel = _mesmoDia(dia, diaSel);
+      final ehHoje = _mesmoDia(dia, hoje);
+      Color? fundo;
+      Color corTxt = cs.onSurface;
+      if (sel) {
+        fundo = cs.primary;
+        corTxt = cs.onPrimary;
+      } else if (temEv) {
+        fundo = Colors.orange.shade400;
+        corTxt = Colors.black;
+      } else if (temPend) {
+        fundo = Colors.red.shade300;
+        corTxt = Colors.black;
+      } else if (temPaga) {
+        fundo = Colors.green.shade300;
+        corTxt = Colors.black;
+      }
+      celulas.add(Expanded(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(22),
+          onTap: () => _tocarDia(dia),
+          child: Center(
+            child: Container(
+              width: 38,
+              height: 38,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: fundo,
+                shape: BoxShape.circle,
+                border: ehHoje ? Border.all(color: cs.primary, width: 2) : null,
+              ),
+              child: Text('${dia.day}', style: TextStyle(color: corTxt, fontWeight: (temEv || listaContas.isNotEmpty || sel || ehHoje) ? FontWeight.bold : FontWeight.normal)),
+            ),
+          ),
+        ),
+      ));
+    }
+    return GestureDetector(
+      onVerticalDragEnd: (d) {
+        if ((d.primaryVelocity ?? 0) > 200) _abrirMes();
+      },
+      onHorizontalDragEnd: (d) {
+        final v = d.primaryVelocity ?? 0;
+        if (v < -300) {
+          _mudarSemana(1);
+        } else if (v > 300) {
+          _mudarSemana(-1);
+        }
+      },
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+        padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+        decoration: BoxDecoration(
+          color: cs.surface,
+          borderRadius: BorderRadius.circular(22),
+          boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 16, offset: Offset(0, 6))],
+        ),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                IconButton(icon: const Icon(Icons.chevron_left), onPressed: () => _mudarSemana(-1)),
+                Expanded(
+                  child: InkWell(
+                    onTap: _irParaHoje,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(_nomeMesAno(diaSel), textAlign: TextAlign.center, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                ),
+                IconButton(icon: const Icon(Icons.chevron_right), onPressed: () => _mudarSemana(1)),
+              ],
+            ),
+            Row(
+              children: ['D', 'S', 'T', 'Q', 'Q', 'S', 'S']
+                  .map((l) => Expanded(child: Center(child: Text(l, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)))))
+                  .toList(),
+            ),
+            const SizedBox(height: 4),
+            Row(children: celulas),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 8),
+                child: Text(rotulo, style: const TextStyle(color: Color(0xFF16A34A), fontWeight: FontWeight.bold)),
+              ),
+            ),
+            InkWell(
+              onTap: _abrirMes,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 40),
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(color: const Color(0xFFD1D5DB), borderRadius: BorderRadius.circular(2)),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
   Widget _calendario(Map<String, List<Compromisso>> porDia, Map<String, List<ContaFixa>> contasPorDia) {
     final cs = Theme.of(context).colorScheme;
     final hoje = DateTime.now();
@@ -1346,6 +1480,9 @@ class _TelaAgendaState extends State<TelaAgenda> {
     }
 
     final cal = GestureDetector(
+      onVerticalDragEnd: (d) {
+        if ((d.primaryVelocity ?? 0) < -200) setState(() => mesAberto = false);
+      },
       onHorizontalDragEnd: (d) {
         final v = d.primaryVelocity ?? 0;
         if (v < -300) {
@@ -1387,6 +1524,7 @@ class _TelaAgendaState extends State<TelaAgenda> {
             child: Column(children: linhas),
           ),
           _legenda(),
+          IconButton(icon: const Icon(Icons.keyboard_arrow_up), tooltip: 'Mostrar só a semana', visualDensity: VisualDensity.compact, onPressed: () => setState(() => mesAberto = false)),          
         ],
       ),
     );
@@ -1507,7 +1645,7 @@ class _TelaAgendaState extends State<TelaAgenda> {
       ),
       body: Column(
         children: [
-          if (!tecladoAberto) _calendario(porDia, contasPorDia),
+          if (!tecladoAberto) (mesAberto ? _calendario(porDia, contasPorDia) : _semana(porDia, contasPorDia)),
           Expanded(
             child: ListView(
               padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
