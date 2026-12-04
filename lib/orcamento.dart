@@ -1037,7 +1037,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
@@ -1054,10 +1054,10 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
           const SizedBox(height: 2),
           Text(
             fmtV(saldoMes),
-            style: TextStyle(fontSize: 42, fontWeight: FontWeight.bold, color: saldoMes < 0 ? const Color(0xFFB91C1C) : Colors.white, shadows: sombra),
+            style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: saldoMes < 0 ? const Color(0xFFB91C1C) : Colors.white, shadows: sombra),
           ),
           Text('Saldo total: ${fmtV(saldoTotal)}', style: const TextStyle(fontSize: 13, color: Colors.white, shadows: sombra)),
-          const SizedBox(height: 12),
+          const SizedBox(height: 6),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [mini('Entradas', ent), mini('Gastos', gas), mini('A pagar', aPagar)],
@@ -1934,7 +1934,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
         ],
       ),
             body: Padding(
-        padding: EdgeInsets.only(bottom: (modo == 1 && !tecladoAberto) ? 72 : 0),
+        padding: EdgeInsets.only(bottom: (modo == 1 && !tecladoAberto) ? 100 : 0),
         child: Column(
         children: [
           // SELETOR DE MODO - ASSISTENTE / APLICATIVO
