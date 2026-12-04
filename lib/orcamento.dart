@@ -85,6 +85,7 @@ class Lancamento {
   int? parcelaNum; // compra parcelada no cartão: número desta parcela
   int? parcelaTotal; // compra parcelada no cartão: total de parcelas
   String? compraId; // liga todas as parcelas da mesma compra
+  String? comprovante; // nome do arquivo do comprovante
 
   Lancamento({
     required this.descricao,
@@ -100,6 +101,7 @@ class Lancamento {
     this.parcelaNum,
     this.parcelaTotal,
     this.compraId,
+    this.comprovante,
   });
 
   Map<String, dynamic> toJson() => {
@@ -116,6 +118,7 @@ class Lancamento {
         'parcelaNum': parcelaNum,
         'parcelaTotal': parcelaTotal,
         'compraId': compraId,
+        'comprovante': comprovante,
       };
 
   factory Lancamento.fromJson(Map<String, dynamic> j) => Lancamento(
@@ -132,6 +135,7 @@ class Lancamento {
         parcelaNum: j['parcelaNum'] == null ? null : int.tryParse(j['parcelaNum'].toString()),
         parcelaTotal: j['parcelaTotal'] == null ? null : int.tryParse(j['parcelaTotal'].toString()),
         compraId: j['compraId']?.toString(),
+        comprovante: j['comprovante']?.toString(),
       );
 }
 
@@ -307,8 +311,7 @@ List<DateTime> _vencimentosParcelas(DateTime compra, int fecha, int vence, int n
 
 class Backup {
   static const List<String> _chavesTexto = ['lancamentos', 'fixas', 'limites', 'agenda', 'notas'];
-  static const List<String> _chavesInt = ['agenda_prox_id', 'fixa_prox_nid', 'cartao_fecha', 'cartao_vence'];
-
+  static const List<String> _chavesInt = ['agenda_prox_id', 'fixa_prox_nid', 'cartao_fecha', 'cartao_vence', 'aba_inicial']
   static Future<String> gerarTexto() async {
     final p = await SharedPreferences.getInstance();
     final dados = <String, dynamic>{};
@@ -401,7 +404,7 @@ Future<void> abrirBackup(BuildContext context) async {
         children: [
           const Padding(
             padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
-            child: Align(alignment: Alignment.centerLeft, child: Text('Backup dos dados', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold))),
+            child: Align(alignment: Alignment.centerLeft, child: Text('Backup e ajustes', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold))),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -417,6 +420,16 @@ Future<void> abrirBackup(BuildContext context) async {
             onTap: () {
               Navigator.pop(ctx);
               _salvarBackupArquivo(context);
+          ListTile(
+            leading: const Icon(Icons.home_outlined),
+            title: const Text('Tela inicial do app'),
+            subtitle: const Text('Escolha qual aba abre primeiro'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _escolherTelaInicial(context);
+            },
+          ),
+          const Divider(height: 1),   
             },
           ),
           ListTile(
@@ -451,6 +464,43 @@ Future<void> abrirBackup(BuildContext context) async {
   );
 }
 
+Future<void> _escolherTelaInicial(BuildContext context) async {
+  final p = await SharedPreferences.getInstance();
+  var atual = p.getInt('aba_inicial') ?? 0;
+  if (!context.mounted) return;
+  await showDialog(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setM) {
+        Widget op(int i, IconData icone, String nome) => ListTile(
+              leading: Icon(icone),
+              title: Text(nome),
+              trailing: atual == i ? const Icon(Icons.check_circle, color: Color(0xFF22C55E)) : null,
+              onTap: () async {
+                await p.setInt('aba_inicial', i);
+                abaInicial = i;
+                setM(() => atual = i);
+                if (ctx.mounted) Navigator.pop(ctx);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Pronto! Da próxima vez o app abre em $nome')));
+                }
+              },
+            );
+        return AlertDialog(
+          title: const Text('Tela inicial do app'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              op(0, Icons.account_balance_wallet_outlined, 'Orçamento'),
+              op(1, Icons.calendar_month_outlined, 'Agenda'),
+              op(2, Icons.sticky_note_2_outlined, 'Notas'),
+            ],
+          ),
+        );
+      },
+    ),
+  );
+}
 Future<void> _salvarBackupArquivo(BuildContext context) async {
   final msg = ScaffoldMessenger.of(context);
   final texto = await Backup.gerarTexto();
@@ -1161,6 +1211,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                       parcelaNum: editar?.parcelaNum,
                       parcelaTotal: editar?.parcelaTotal,
                       compraId: editar?.compraId,
+                      comprovante: editar?.comprovante,
                       pendente: false,
                       pago: tipo == 'entrada' ? true : pago,
                     );
@@ -1461,30 +1512,51 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     final aviso = _msgLimite(e.categoria, DateTime.tryParse(e.data) ?? DateTime.now());
     final extra = aviso != null ? '\n$aviso' : '';
     ScaffoldMessenger.of(context).clearSnackBars();
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text('"${e.descricao}" pago ✅$extra'),
+      duration: const Duration(seconds: 8),
       action: SnackBarAction(
-        label: 'Desfazer',
-        onPressed: () => _reabrirPagamento(e),
+        label: 'Anexar comprovante',
+        onPressed: () => anexarComprovante(context, e, () {
+          setState(() {});
+          _salvar();
+        }),
       ),
     ));
   }
 
   // Volta a despesa para "a pagar" (para quando pagou a errada)
-  void _reabrirPagamento(Lancamento e) {
-    setState(() {
-      e.pago = false;
-      final prev = e.valorPrevisto;
-      if (prev != null) {
-        final f = _fixaPorId(e.fixaId);
-        if (f != null && !f.valorFixo && f.valor == e.valor) f.valor = prev;
-        e.valor = prev;
-        e.pendente = true;
-        e.valorPrevisto = null;
-      }
-    });
-    _salvar();
-  }
+  void _reabrirPagamento(Lancamento e) async {
+  final confirmar = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Reabrir pagamento?'),
+      content: const Text('Essa despesa vai voltar para "a pagar". Deseja continuar?'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('Reabrir'),
+        ),
+      ],
+    ),
+  );
+  if (confirmar != true) return;
+  setState(() {
+    e.pago = false;
+    final prev = e.valorPrevisto;
+    if (prev != null) {
+      final f = _fixaPorId(e.fixaId);
+      if (f != null && f.valorFixo && f.valor == e.valor) f.valor = prev;
+      e.pendente = true;
+      e.valorPrevisto = null;
+    }
+  });
+  _salvar();
+}
 
   Future<void> _desfazerPagamento(Lancamento e) async {
     final ok = await showDialog<bool>(
@@ -2138,6 +2210,13 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                                                     onPressed: () => _desfazerPagamento(e),
                                                     icon: const Icon(Icons.undo, size: 16),
                                                     label: const Text('Desfazer pagamento'),
+                                                    ComprovanteBotao(
+                                                    lancamento: e,
+                                                    onMudou: () {
+                                                      setState(() {});
+                                                      _salvar();
+                                                    },
+                                                  ),                                                    
                                                   ),
                                                 ],
                                               ),
