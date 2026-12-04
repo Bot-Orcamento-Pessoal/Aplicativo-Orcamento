@@ -73,7 +73,7 @@ ThemeData _tema(Brightness brilho) {
       backgroundColor: superficie,
       surfaceTintColor: Colors.transparent,
       shadowColor: const Color(0x33000000),
-      elevation: 8,
+      elevation: 0,
       height: 68,
       indicatorColor: esquema.primaryContainer,
       labelTextStyle: WidgetStateProperty.resolveWith(
