@@ -1350,7 +1350,7 @@ class _TelaAgendaState extends State<TelaAgenda> {
         margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
         padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
         decoration: BoxDecoration(
-          color: cs.surface,
+          color: const Color(0xFFE8F5E9),
           borderRadius: BorderRadius.circular(22),
           boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 16, offset: Offset(0, 6))],
         ),
@@ -1532,7 +1532,7 @@ class _TelaAgendaState extends State<TelaAgenda> {
       margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
       padding: const EdgeInsets.fromLTRB(4, 4, 4, 10),
       decoration: BoxDecoration(
-        color: cs.surface,
+        color: const Color(0xFFE8F5E9),
         borderRadius: BorderRadius.circular(22),
         boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 16, offset: Offset(0, 6))],
       ),
