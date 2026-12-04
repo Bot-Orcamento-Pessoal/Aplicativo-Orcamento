@@ -72,7 +72,7 @@ ThemeData _tema(Brightness brilho) {
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor: superficie,
       surfaceTintColor: Colors.transparent,
-      shadowColor: const Color(0x33000000),
+      shadowColor: Colors.transparent,
       elevation: 0,
       height: 68,
       indicatorColor: esquema.primaryContainer,
