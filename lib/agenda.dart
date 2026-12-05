@@ -1286,6 +1286,7 @@ class _TelaAgendaState extends State<TelaAgenda> {
   // Faixa só com a semana do dia selecionado. Puxe para baixo (ou toque na barrinha) para abrir o mês inteiro.
   Widget _semana(Map<String, List<Compromisso>> porDia, Map<String, List<ContaFixa>> contasPorDia) {
     final cs = Theme.of(context).colorScheme;
+    final escuro = Theme.of(context).brightness == Brightness.dark;
     final hoje = DateTime.now();
     final inicio = DateTime(diaSel.year, diaSel.month, diaSel.day - (diaSel.weekday % 7));
     final dias = [for (var i = 0; i < 7; i++) DateTime(inicio.year, inicio.month, inicio.day + i)];
@@ -1350,7 +1351,7 @@ class _TelaAgendaState extends State<TelaAgenda> {
         margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
         padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
         decoration: BoxDecoration(
-          color: const Color(0xFFE8F5E9),
+          color: escuro ? const Color(0xFF1B2A21) : const Color(0xFFE8F5E9),
           borderRadius: BorderRadius.circular(22),
           boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 16, offset: Offset(0, 6))],
         ),
@@ -1383,7 +1384,7 @@ class _TelaAgendaState extends State<TelaAgenda> {
               alignment: Alignment.centerLeft,
               child: Padding(
                 padding: const EdgeInsets.only(left: 8),
-                child: Text(rotulo, style: const TextStyle(color: Color(0xFF16A34A), fontWeight: FontWeight.bold)),
+                child: Text(rotulo, style: TextStyle(color: escuro ? const Color(0xFF4ADE80) : const Color(0xFF16A34A), fontWeight: FontWeight.bold)),
               ),
             ),
             InkWell(
@@ -1393,7 +1394,7 @@ class _TelaAgendaState extends State<TelaAgenda> {
                 child: Container(
                   width: 36,
                   height: 4,
-                  decoration: BoxDecoration(color: const Color(0xFFD1D5DB), borderRadius: BorderRadius.circular(2)),
+                  decoration: BoxDecoration(color: escuro ? const Color(0xFF4B5563) : const Color(0xFFD1D5DB), borderRadius: BorderRadius.circular(2)),
                 ),
               ),
             ),
@@ -1404,6 +1405,7 @@ class _TelaAgendaState extends State<TelaAgenda> {
   }
   Widget _calendario(Map<String, List<Compromisso>> porDia, Map<String, List<ContaFixa>> contasPorDia) {
     final cs = Theme.of(context).colorScheme;
+    final escuro = Theme.of(context).brightness == Brightness.dark;
     final hoje = DateTime.now();
     final primeiro = DateTime(mesVisivel.year, mesVisivel.month, 1);
     final offset = primeiro.weekday % 7; // domingo = 0
@@ -1532,7 +1534,7 @@ class _TelaAgendaState extends State<TelaAgenda> {
       margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
       padding: const EdgeInsets.fromLTRB(4, 4, 4, 10),
       decoration: BoxDecoration(
-        color: const Color(0xFFE8F5E9),
+        color: escuro ? const Color(0xFF1B2A21) : const Color(0xFFE8F5E9),
         borderRadius: BorderRadius.circular(22),
         boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 16, offset: Offset(0, 6))],
       ),
