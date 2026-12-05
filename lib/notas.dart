@@ -556,9 +556,12 @@ class _EditorNotaState extends State<EditorNota> {
                         focusNode: novoFoco,
                         textCapitalization: TextCapitalization.sentences,
                         decoration: const InputDecoration(hintText: 'Adicionar item', border: InputBorder.none),
-                        onSubmitted: (v) {
-                          _addItem(v);
-                          novoFoco.requestFocus();
+                        textInputAction: TextInputAction.next,
+                        onEditingComplete: () {
+                          _addItem(novoCtrl.text);
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (mounted) novoFoco.requestFocus();
+                          });
                         },
                       ),
                     ),
