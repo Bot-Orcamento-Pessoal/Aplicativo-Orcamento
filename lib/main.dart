@@ -8,22 +8,16 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
-import 'dart:io';
-import 'package:open_filex/open_filex.dart';
-import 'package:path_provider/path_provider.dart';
 
 
 part 'orcamento.dart';
 part 'agenda.dart';
 part 'notas.dart';
 part 'assistente.dart';
-part 'comprovante.dart';
 
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final prefs = await SharedPreferences.getInstance();
-  abaInicial = prefs.getInt('aba_inicial') ?? 0;
   await Notificacoes.iniciar();
   runApp(const MeuApp());
 }
@@ -32,7 +26,6 @@ Future<void> main() async {
 final ValueNotifier<int> orcamentoMudou = ValueNotifier<int>(0); // orçamento salvou algo
 final ValueNotifier<int> dadosRestaurados = ValueNotifier<int>(0); // backup restaurado
 
-int abaInicial = 0; // aba que abre primeiro: 0 Orçamento, 1 Agenda, 2 Notas
 final ValueNotifier<String> toqueNotificacao = ValueNotifier<String>(''); // toque numa notificação
 
 // =====================================================
@@ -174,7 +167,7 @@ class TelaRaiz extends StatefulWidget {
 }
 
 class _TelaRaizState extends State<TelaRaiz> {
-  int aba = abaInicial;
+  int aba = 0;
 
   @override
   void initState() {
