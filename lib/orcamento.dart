@@ -650,7 +650,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
   @override
   void initState() {
     super.initState();
-    tabCtrl = TabController(length: 4, vsync: this);
+    tabCtrl = TabController(length: 5, vsync: this);
     dadosRestaurados.addListener(_aoRestaurar);
     _carregar();
   }
@@ -1082,34 +1082,33 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     Widget mini(String rotulo, double v) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(rotulo, style: const TextStyle(fontSize: 12, color: Color(0xFFF0FDF4), shadows: sombra)),
-            Text(fmtV(v), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white, shadows: sombra)),
+            Text(rotulo, style: const TextStyle(fontSize: 11, color: Color(0xFFF0FDF4), shadows: sombra)),
+            Text(fmtV(v), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white, shadows: sombra)),
           ],
         );
     return Container(
       width: double.infinity,
-      margin: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 0),
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [Color(0xFF86D69D), Color(0xFFBFE8CB)],
         ),
-        borderRadius: BorderRadius.circular(22),
-        boxShadow: const [BoxShadow(color: Color(0x1F22C55E), blurRadius: 18, offset: Offset(0, 8))],
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: const [BoxShadow(color: Color(0x1F22C55E), blurRadius: 12, offset: Offset(0, 4))],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(titulo, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.white, shadows: sombra)),
-          const SizedBox(height: 2),
+          Text(titulo, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white, shadows: sombra)),
           Text(
             fmtV(saldoMes),
-            style: TextStyle(fontSize: 42, fontWeight: FontWeight.bold, color: saldoMes < 0 ? const Color(0xFFB91C1C) : Colors.white, shadows: sombra),
+            style: TextStyle(fontSize: 30, fontWeight: FontWeight.bold, color: saldoMes < 0 ? const Color(0xFFB91C1C) : Colors.white, shadows: sombra),
           ),
-          Text('Saldo total: ${fmtV(saldoTotal)}', style: const TextStyle(fontSize: 13, color: Colors.white, shadows: sombra)),
-          const SizedBox(height: 12),
+          Text('Saldo total: ${fmtV(saldoTotal)}', style: const TextStyle(fontSize: 11, color: Colors.white, shadows: sombra)),
+          const SizedBox(height: 8),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [mini('Entradas', ent), mini('Gastos', gas), mini('A pagar', aPagar)],
@@ -1452,7 +1451,11 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                       await prefs.setInt('cartao_fecha', fecha);
                       await prefs.setInt('cartao_vence', vence);
                       if (!mounted) return;
-                      setState(() => todos.addAll(novas));
+                      setState(() {
+                        todos.addAll(novas);
+                        mesAtual = DateTime(venc.first.year, venc.first.month, 1);
+                      });
+                      tabCtrl.animateTo(4);
                       _salvar();
                       if (ctx.mounted) Navigator.pop(ctx);
                       _aviso('💳 $n parcelas criadas: a 1ª vence em ${_dd(venc.first)}');
@@ -1466,6 +1469,119 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
           );
         },
       ),
+    );
+  }
+
+  // ---------- ABA PARCELADOS (compras no cartão) ----------
+
+  // "Notebook (2/10)" vira "Notebook"
+  String _nomeCompra(String descricao) {
+    final m = RegExp(r'^(.*) \(\d+/\d+\)$').firstMatch(descricao);
+    return m != null ? m.group(1)! : descricao;
+  }
+
+  Widget _cartaoCompra(List<Lancamento> l) {
+    final primeira = l.first;
+    final n = primeira.parcelaTotal ?? l.length;
+    final total = l.fold<double>(0, (s, e) => s + e.valor);
+    final pagas = l.where((e) => e.pago).length;
+    final faltam = l.where((e) => !e.pago).toList();
+    final restante = faltam.fold<double>(0, (s, e) => s + e.valor);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(child: Text(_nomeCompra(primeira.descricao), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16))),
+                Text(fmtV(total), style: const TextStyle(fontWeight: FontWeight.bold)),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text('$n parcelas de ${fmtV(primeira.valor)} • $pagas paga(s) • falta ${fmtV(restante)}', style: const TextStyle(fontSize: 13)),
+            if (faltam.isNotEmpty) Text('Próxima: parcela ${faltam.first.parcelaNum} de $n, vence ${fmtD(faltam.first.data)}', style: const TextStyle(fontSize: 13)),
+            const SizedBox(height: 8),
+            LinearProgressIndicator(value: n == 0 ? 0 : pagas / n, minHeight: 6, borderRadius: BorderRadius.circular(3)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _abaParcelados() {
+    final cs = Theme.of(context).colorScheme;
+    final doMes = filtradosMes(mesAtual).where((e) => e.tipo == 'gasto' && e.parcelaTotal != null).toList();
+    doMes.sort((a, b) => a.data.compareTo(b.data));
+    final totalMes = doMes.fold<double>(0, (s, e) => s + e.valor);
+    final pagoMes = doMes.where((e) => e.pago).fold<double>(0, (s, e) => s + e.valor);
+
+    // todas as compras parceladas, de qualquer mês
+    final grupos = <String, List<Lancamento>>{};
+    for (final e in todos) {
+      if (e.parcelaTotal == null) continue;
+      grupos.putIfAbsent(e.compraId ?? e.descricao, () => <Lancamento>[]).add(e);
+    }
+    final compras = grupos.values.toList();
+    for (final l in compras) {
+      l.sort((a, b) => (a.parcelaNum ?? 0).compareTo(b.parcelaNum ?? 0));
+    }
+    compras.sort((a, b) => a.first.data.compareTo(b.first.data));
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 90),
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(color: cs.primaryContainer, borderRadius: BorderRadius.circular(18)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Parcelas de ${nomeMes(mesAtual)}', style: TextStyle(fontSize: 13, color: cs.onPrimaryContainer)),
+              Text(fmtV(totalMes), style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: cs.onPrimaryContainer)),
+              Text('${doMes.length} parcela(s) • pago ${fmtV(pagoMes)} • a pagar ${fmtV(totalMes - pagoMes)}', style: TextStyle(fontSize: 13, color: cs.onPrimaryContainer)),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (doMes.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Text('Nenhuma parcela neste mês.')),
+        for (final e in doMes)
+          Card(
+            margin: const EdgeInsets.only(bottom: 8),
+            child: ListTile(
+              leading: const Icon(Icons.credit_card),
+              title: Text(_nomeCompra(e.descricao)),
+              subtitle: Text('Parcela ${e.parcelaNum} de ${e.parcelaTotal} • vence ${fmtD(e.data)}'),
+              trailing: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(fmtV(e.valor), style: TextStyle(fontWeight: FontWeight.bold, color: e.pago ? Colors.green : Colors.orange.shade800)),
+                  if (e.pago)
+                    const Text('✅ PAGO', style: TextStyle(fontSize: 12, color: Colors.green, fontWeight: FontWeight.bold))
+                  else
+                    SizedBox(
+                      height: 28,
+                      child: TextButton(
+                        style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8), minimumSize: const Size(0, 28), tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                        onPressed: () => _pagar(e),
+                        child: const Text('Pagar'),
+                      ),
+                    ),
+                ],
+              ),
+              onTap: () => _abrirForm(editar: e),
+            ),
+          ),
+        const SizedBox(height: 16),
+        const Text('Todas as compras parceladas', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 6),
+        if (compras.isEmpty) const Text('Nenhuma compra parcelada ainda. Use o botão "Parcelado" na tela principal.'),
+        for (final l in compras) _cartaoCompra(l),
+      ],
     );
   }
 
@@ -1993,9 +2109,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
           IconButton(icon: const Icon(Icons.backup), tooltip: 'Backup', onPressed: () => abrirBackup(context)),
         ],
       ),
-      body: Padding(
-        padding: EdgeInsets.only(bottom: (modo == 1 && !tecladoAberto) ? 72 : 0),
-        child: Column(
+      body: Column(
         children: [
           // SELETOR DE MODO - ASSISTENTE / APLICATIVO
           Padding(
@@ -2079,7 +2193,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
             TabBar(
               controller: tabCtrl,
               isScrollable: true,
-              tabs: const [Tab(text: 'Lançamentos'), Tab(text: 'Resumos'), Tab(text: 'Comparar'), Tab(text: 'Fixas')],
+              tabs: const [Tab(text: 'Lançamentos'), Tab(text: 'Resumos'), Tab(text: 'Comparar'), Tab(text: 'Fixas'), Tab(text: 'Parcelados')],
             ),
             Expanded(
               child: TabBarView(
@@ -2109,7 +2223,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                         child: lista.isEmpty
                             ? const Center(child: Text('Nenhum lançamento neste mês'))
                             : ListView.builder(
-                                padding: const EdgeInsets.only(bottom: 140),
+                                padding: const EdgeInsets.only(bottom: 80),
                                 itemCount: lista.length,
                                 itemBuilder: (_, i) {
                                   final e = lista[i];
@@ -2171,7 +2285,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                                     onPressed: () => _excluir(e),
                                   ));
                                   final fixaPaga = (e.fixaId != null || e.parcelaTotal != null) && e.tipo == 'gasto' && e.pago;
-                                  final textoSub = '$marca${e.pagamento} • ${e.categoria}\n${fmtD(e.data)}$status$confirmar';
+                                  final textoSub = '$marca${e.pagamento} • ${e.categoria}${e.parcelaTotal != null ? ' • parcela ${e.parcelaNum} de ${e.parcelaTotal}' : ''}\n${fmtD(e.data)}$status$confirmar';
                                   return Card(
                                     margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
                                     clipBehavior: Clip.antiAlias,
@@ -2224,7 +2338,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
 
                   // ---------- ABA RESUMOS ----------
                   SingleChildScrollView(
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 90),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -2290,7 +2404,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
 
                   // ---------- ABA COMPARAR ----------
                   SingleChildScrollView(
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 90),
                     child: Column(
                       children: [
                         Text('Comparando ${nomeMes(mesAnterior)} x ${nomeMes(mesAtual)}', style: const TextStyle(fontWeight: FontWeight.bold)),
@@ -2372,12 +2486,14 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                       ),
                     ],
                   ),
+
+                  // ---------- ABA PARCELADOS ----------
+                  _abaParcelados(),
                 ],
               ),
             ),
           ],
         ],
-      ),
       ),
       floatingActionButton: modo == 1 && !tecladoAberto
           ? FloatingActionButton(onPressed: () => _abrirForm(), child: const Icon(Icons.add))
