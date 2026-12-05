@@ -1,598 +1,255 @@
-part of 'main.dart';
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:timezone/data/latest.dart' as tzdata;
+import 'package:timezone/timezone.dart' as tz;
+import 'dart:io';
+import 'package:open_filex/open_filex.dart';
+import 'package:path_provider/path_provider.dart';
 
-String _txtLembrete(String? iso) {
-  final d = iso == null ? null : DateTime.tryParse(iso);
-  return d == null ? '' : '⏰ ${_ddmm(d)} às ${_hhmm(d)}';
+
+part 'orcamento.dart';
+part 'agenda.dart';
+part 'notas.dart';
+part 'assistente.dart';
+part 'comprovante.dart';
+
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final prefs = await SharedPreferences.getInstance();
+  abaInicial = prefs.getInt('aba_inicial') ?? 0;
+  await Notificacoes.iniciar();
+  runApp(const MeuApp());
 }
 
-int _idLembreteNota(Nota n) => 1500000000 + ((int.tryParse(n.id) ?? 0) % 100000000);
+// avisos entre as abas
+final ValueNotifier<int> orcamentoMudou = ValueNotifier<int>(0); // orçamento salvou algo
+final ValueNotifier<int> dadosRestaurados = ValueNotifier<int>(0); // backup restaurado
 
-Future<void> _agendarLembreteNota(Nota n) async {
-  final id = _idLembreteNota(n);
-  await Notificacoes.cancelarIds([id]);
-  final q = n.lembrete == null ? null : DateTime.tryParse(n.lembrete!);
-  if (q == null) return;
-  final titulo = n.titulo.trim().isEmpty ? (n.ehLista ? 'Sua lista' : 'Sua anotação') : n.titulo.trim();
-  String corpo;
-  if (n.ehLista) {
-    final falta = n.itens.where((i) => !i.feito && i.texto.trim().isNotEmpty).length;
-    corpo = falta == 0 ? 'Lista concluída 🎉' : '$falta item(ns) para fazer';
-  } else {
-    final tx = n.texto.trim().replaceAll('\n', ' ');
-    corpo = tx.isEmpty ? 'Lembrete da anotação' : (tx.length > 80 ? '${tx.substring(0, 80)}...' : tx);
-  }
-  await Notificacoes.agendar(id: id, titulo: '📝 $titulo', corpo: corpo, quando: q, destino: 'n:${n.id}');
-}
+int abaInicial = 0; // aba que abre primeiro: 0 Orçamento, 1 Agenda, 2 Notas
+final ValueNotifier<String> toqueNotificacao = ValueNotifier<String>(''); // toque numa notificação
 
-class ItemLista {
-  String texto;
-  bool feito;
-  ItemLista({required this.texto, this.feito = false});
+// =====================================================
+//  VISUAL (verde claro, cards brancos, números grandes)
+// =====================================================
 
-  Map<String, dynamic> toJson() => {'texto': texto, 'feito': feito};
-  factory ItemLista.fromJson(Map<String, dynamic> j) => ItemLista(texto: (j['texto'] ?? '').toString(), feito: j['feito'] == true);
-}
-
-class Nota {
-  String id;
-  String titulo;
-  String texto;
-  bool ehLista;
-  List<ItemLista> itens;
-  bool fixada;
-  String? lembrete; // data e hora do lembrete (opcional)
-  String atualizada;
-
-  Nota({
-    required this.id,
-    this.titulo = '',
-    this.texto = '',
-    this.ehLista = false,
-    List<ItemLista>? itens,
-    this.fixada = false,
-    this.lembrete,
-    String? atualizada,
-  })  : itens = itens ?? [],
-        atualizada = atualizada ?? DateTime.now().toIso8601String();
-
-  bool get vazia => titulo.trim().isEmpty && texto.trim().isEmpty && itens.every((i) => i.texto.trim().isEmpty);
-
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'titulo': titulo,
-        'texto': texto,
-        'ehLista': ehLista,
-        'itens': itens.map((e) => e.toJson()).toList(),
-        'fixada': fixada,
-        'lembrete': lembrete,
-        'atualizada': atualizada,
-      };
-
-  factory Nota.fromJson(Map<String, dynamic> j) => Nota(
-        id: (j['id'] ?? DateTime.now().millisecondsSinceEpoch).toString(),
-        titulo: (j['titulo'] ?? '').toString(),
-        texto: (j['texto'] ?? '').toString(),
-        ehLista: j['ehLista'] == true,
-        itens: (j['itens'] is List) ? (j['itens'] as List).map((e) => ItemLista.fromJson(Map<String, dynamic>.from(e))).toList() : <ItemLista>[],
-        fixada: j['fixada'] == true,
-        lembrete: j['lembrete']?.toString(),
-        atualizada: (j['atualizada'] ?? DateTime.now().toIso8601String()).toString(),
-      );
+ThemeData _tema(Brightness brilho) {
+  const verde = Color(0xFF22C55E);
+  final claro = brilho == Brightness.light;
+  final fundo = claro ? const Color(0xFFF8F9F8) : const Color(0xFF0E110F);
+  final superficie = claro ? Colors.white : const Color(0xFF151916);
+  final esquema = ColorScheme.fromSeed(seedColor: verde, brightness: brilho).copyWith(
+    primary: verde,
+    onPrimary: claro ? Colors.white : const Color(0xFF052E16),
+    primaryContainer: claro ? const Color(0xFFDCFCE7) : const Color(0xFF14532D),
+    onPrimaryContainer: claro ? const Color(0xFF14532D) : const Color(0xFFDCFCE7),
+    secondaryContainer: claro ? const Color(0xFFDCFCE7) : const Color(0xFF14532D),
+    onSecondaryContainer: claro ? const Color(0xFF14532D) : const Color(0xFFDCFCE7),
+    surface: superficie,
+    surfaceTint: Colors.transparent,
+    surfaceContainerLowest: superficie,
+    surfaceContainerLow: superficie,
+    surfaceContainer: claro ? const Color(0xFFF3F4F3) : const Color(0xFF1C211D),
+    surfaceContainerHigh: claro ? const Color(0xFFEEF0EE) : const Color(0xFF232925),
+    surfaceContainerHighest: claro ? const Color(0xFFE8EBE8) : const Color(0xFF2A302B),
+  );
+  return ThemeData(
+    useMaterial3: true,
+    colorScheme: esquema,
+    scaffoldBackgroundColor: fundo,
+    cardTheme: CardThemeData(
+      color: superficie,
+      elevation: 2,
+      shadowColor: const Color(0x14000000),
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+    ),
+    floatingActionButtonTheme: const FloatingActionButtonThemeData(
+      backgroundColor: verde,
+      foregroundColor: Colors.white,
+      elevation: 3,
+      shape: CircleBorder(),
+    ),
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: superficie,
+      surfaceTintColor: Colors.transparent,
+      shadowColor: Colors.transparent,
+      elevation: 0,
+      height: 68,
+      indicatorColor: esquema.primaryContainer,
+      labelTextStyle: WidgetStateProperty.resolveWith(
+        (estados) => TextStyle(fontSize: 12, fontWeight: estados.contains(WidgetState.selected) ? FontWeight.bold : FontWeight.normal),
+      ),
+      iconTheme: WidgetStateProperty.resolveWith(
+        (estados) => IconThemeData(
+          color: estados.contains(WidgetState.selected) ? const Color(0xFF16A34A) : (claro ? const Color(0xFF6B7280) : const Color(0xFF9CA3AF)),
+        ),
+      ),
+    ),
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: ElevatedButton.styleFrom(
+        backgroundColor: verde,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: const Color(0xFF16A34A),
+        side: const BorderSide(color: verde),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+    ),
+  );
 }
 
 // =====================================================
-//  ABA NOTAS (anotações e listas)
+//  APP (tema claro/escuro salvo no celular)
 // =====================================================
 
-class TelaNotas extends StatefulWidget {
-  final Function(bool) onTema;
-  final bool noturno;
-  const TelaNotas({super.key, required this.onTema, required this.noturno});
+class MeuApp extends StatefulWidget {
+  const MeuApp({super.key});
   @override
-  State<TelaNotas> createState() => _TelaNotasState();
+  State<MeuApp> createState() => _MeuAppState();
 }
 
-class _TelaNotasState extends State<TelaNotas> {
-  List<Nota> notas = [];
-  String busca = '';
-  String filtro = 'todas'; // todas, notas, listas
-  Timer? _deb;
+class _MeuAppState extends State<MeuApp> {
+  bool noturno = false;
 
   @override
   void initState() {
     super.initState();
-    dadosRestaurados.addListener(_carregar);
-    _carregar();
+    _carregarTema();
+    dadosRestaurados.addListener(_carregarTema);
   }
 
   @override
   void dispose() {
-    dadosRestaurados.removeListener(_carregar);
-    toqueNotificacao.removeListener(_aoToqueNotas);
-    if (_deb?.isActive ?? false) {
-      _deb!.cancel();
-      _salvar();
-    }
+    dadosRestaurados.removeListener(_carregarTema);
     super.dispose();
   }
 
-  Future<void> _carregar() async {
-    toqueNotificacao.removeListener(_aoToqueNotas);
-    toqueNotificacao.addListener(_aoToqueNotas);
+  Future<void> _carregarTema() async {
     final p = await SharedPreferences.getInstance();
-    notas = <Nota>[];
+    final v = p.getBool('noturno') ?? false;
+    if (mounted) setState(() => noturno = v);
+  }
+
+  Future<void> _mudarTema(bool v) async {
+    setState(() => noturno = v);
+    final p = await SharedPreferences.getInstance();
+    await p.setBool('noturno', v);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'Meu Organizador',
+      theme: _tema(Brightness.light),
+      darkTheme: _tema(Brightness.dark),
+      themeMode: noturno ? ThemeMode.dark : ThemeMode.light,
+      home: TelaRaiz(onTema: _mudarTema, noturno: noturno),
+    );
+  }
+}
+
+// =====================================================
+//  TELA RAIZ: 3 ABAS (Orçamento, Agenda, Notas)
+// =====================================================
+
+class TelaRaiz extends StatefulWidget {
+  final Function(bool) onTema;
+  final bool noturno;
+  const TelaRaiz({super.key, required this.onTema, required this.noturno});
+  @override
+  State<TelaRaiz> createState() => _TelaRaizState();
+}
+
+class _TelaRaizState extends State<TelaRaiz> {
+  int aba = abaInicial;
+
+  // canal com o Android: recebe o toque nos widgets da tela inicial
+  static const MethodChannel _canalWidget = MethodChannel('app/widget');
+
+  @override
+  void initState() {
+    super.initState();
+    toqueNotificacao.addListener(_aoToque);
+    Notificacoes.destinoDeAbertura().then((d) {
+      if (d != null && d.isNotEmpty) toqueNotificacao.value = '$d#${DateTime.now().microsecondsSinceEpoch}';
+    });
+    _canalWidget.setMethodCallHandler((call) async {
+      if (call.method == 'destino') _irParaDestino(call.arguments as String?);
+    });
+    _lerDestinoInicial();
+  }
+
+  @override
+  void dispose() {
+    toqueNotificacao.removeListener(_aoToque);
+    _canalWidget.setMethodCallHandler(null);
+    super.dispose();
+  }
+
+  // app aberto do zero pelo widget
+  Future<void> _lerDestinoInicial() async {
     try {
-      final s = p.getString('notas');
-      if (s != null) {
-        notas = (jsonDecode(s) as List).map((e) => Nota.fromJson(Map<String, dynamic>.from(e))).toList();
-      }
+      final d = await _canalWidget.invokeMethod<String>('destinoInicial');
+      _irParaDestino(d);
     } catch (_) {}
-    if (mounted) setState(() {});
-    for (final n in notas) {
-      if (n.lembrete != null) await _agendarLembreteNota(n);
-    }
   }
 
-  // tocar na notificação de uma nota abre a nota
-  void _aoToqueNotas() {
+  // toque no widget: vai para a aba certa
+  void _irParaDestino(String? d) {
+    if (d == null || !d.startsWith('aba:')) return;
+    final nome = d.substring(4);
+    final i = nome == 'orcamento' ? 0 : (nome == 'agenda' ? 1 : (nome == 'notas' ? 2 : -1));
+    if (i >= 0 && mounted) setState(() => aba = i);
+  }
+
+  // toque numa notificação: vai para a aba certa
+  void _aoToque() {
     final d = toqueNotificacao.value.split('#').first;
-    if (!d.startsWith('n:')) return;
-    final id = d.substring(2);
-    for (final n in notas) {
-      if (n.id == id) {
-        _abrir(n);
-        return;
-      }
+    if (d.startsWith('c:')) {
+      setState(() => aba = 1);
+    } else if (d == 'f') {
+      setState(() => aba = 0);
+    } else if (d.startsWith('n:')) {
+      setState(() => aba = 2);
     }
-  }
-
-  Future<void> _salvar() async {
-    final p = await SharedPreferences.getInstance();
-    await p.setString('notas', jsonEncode(notas.map((e) => e.toJson()).toList()));
-  }
-
-  void _agendarSalvar() {
-    _deb?.cancel();
-    _deb = Timer(const Duration(milliseconds: 500), _salvar);
-  }
-
-  List<Nota> get visiveis {
-    final l = notas.where((n) {
-      if (filtro == 'notas' && n.ehLista) return false;
-      if (filtro == 'listas' && !n.ehLista) return false;
-      if (busca.isNotEmpty) {
-        final b = busca.toLowerCase();
-        return n.titulo.toLowerCase().contains(b) || n.texto.toLowerCase().contains(b) || n.itens.any((i) => i.texto.toLowerCase().contains(b));
-      }
-      return true;
-    }).toList();
-    l.sort((a, b) {
-      if (a.fixada != b.fixada) return a.fixada ? -1 : 1;
-      return b.atualizada.compareTo(a.atualizada);
-    });
-    return l;
-  }
-
-  Future<void> _abrir(Nota n) async {
-    await Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => EditorNota(
-        nota: n,
-        onMudou: () {
-          n.atualizada = DateTime.now().toIso8601String();
-          _agendarSalvar();
-        },
-      ),
-    ));
-    if (!mounted) return;
-    n.itens.removeWhere((i) => i.texto.trim().isEmpty);
-    setState(() {
-      if (n.vazia) {
-        notas.remove(n);
-        n.lembrete = null;
-      }
-      _agendarLembreteNota(n);
-    });
-    _salvar();
-  }
-
-  Future<void> _nova(bool lista) async {
-    final n = Nota(id: DateTime.now().millisecondsSinceEpoch.toString(), ehLista: lista);
-    setState(() => notas.add(n));
-    await _abrir(n);
-  }
-
-  void _escolherTipo() {
-    showModalBottomSheet(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.sticky_note_2_outlined),
-              title: const Text('Nova anotação'),
-              subtitle: const Text('Texto livre'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _nova(false);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.checklist),
-              title: const Text('Nova lista'),
-              subtitle: const Text('Itens para marcar (compras, tarefas...)'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _nova(true);
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _excluir(Nota n) {
-    final i = notas.indexOf(n);
-    if (i < 0) return;
-    setState(() => notas.removeAt(i));
-    Notificacoes.cancelarIds([_idLembreteNota(n)]);
-    _salvar();
-    ScaffoldMessenger.of(context).clearSnackBars();
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text('"${n.titulo.trim().isEmpty ? (n.ehLista ? 'Lista' : 'Anotação') : n.titulo.trim()}" excluída'),
-      action: SnackBarAction(
-        label: 'Desfazer',
-        onPressed: () {
-          setState(() => notas.insert(i > notas.length ? notas.length : i, n));
-          _agendarLembreteNota(n);
-          _salvar();
-        },
-      ),
-    ));
-  }
-
-  Widget _cartao(Nota n) {
-    final cs = Theme.of(context).colorScheme;
-    final feitos = n.itens.where((i) => i.feito).length;
-    final nome = n.titulo.trim().isEmpty ? (n.ehLista ? 'Lista sem título' : 'Sem título') : n.titulo.trim();
-    return Card(
-      margin: const EdgeInsets.only(bottom: 10),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () => _abrir(n),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 8, 6, 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(n.ehLista ? Icons.checklist : Icons.sticky_note_2_outlined, size: 20, color: cs.primary),
-                  const SizedBox(width: 8),
-                  Expanded(child: Text(nome, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16))),
-                  IconButton(
-                    icon: Icon(n.fixada ? Icons.push_pin : Icons.push_pin_outlined, size: 20),
-                    visualDensity: VisualDensity.compact,
-                    tooltip: 'Fixar no topo',
-                    onPressed: () {
-                      setState(() => n.fixada = !n.fixada);
-                      _salvar();
-                    },
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.delete, size: 20, color: Colors.red),
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => _excluir(n),
-                  ),
-                ],
-              ),
-              if (n.lembrete != null) Text(_txtLembrete(n.lembrete), style: TextStyle(fontSize: 12, color: cs.primary)),
-              if (!n.ehLista && n.texto.trim().isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: Text(n.texto.trim(), maxLines: 4, overflow: TextOverflow.ellipsis),
-                ),
-              if (n.ehLista) ...[
-                ...n.itens.take(5).map((i) => InkWell(
-                      onTap: () {
-                        setState(() => i.feito = !i.feito);
-                        _salvar();
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 3),
-                        child: Row(
-                          children: [
-                            Icon(i.feito ? Icons.check_box : Icons.check_box_outline_blank, size: 20, color: i.feito ? cs.primary : null),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                i.texto,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(decoration: i.feito ? TextDecoration.lineThrough : null, color: i.feito ? Colors.grey : null),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    )),
-                if (n.itens.length > 5) Text('+ ${n.itens.length - 5} item(ns)', style: const TextStyle(fontSize: 12, color: Colors.grey)),
-                if (n.itens.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text('$feitos de ${n.itens.length} concluídos', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
-                  ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
   }
 
   @override
   Widget build(BuildContext context) {
     final tecladoAberto = MediaQuery.of(context).viewInsets.bottom > 0;
-    final lista = visiveis;
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Notas'),
-        actions: [
-          IconButton(icon: const Icon(Icons.backup), tooltip: 'Backup', onPressed: () => abrirBackup(context)),
-          IconButton(
-            icon: Icon(widget.noturno ? Icons.light_mode : Icons.dark_mode),
-            onPressed: () => widget.onTema(!widget.noturno),
-          ),
-        ],
-      ),
-      body: Column(
+      resizeToAvoidBottomInset: false,
+      body: IndexedStack(
+        index: aba,
         children: [
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: TextField(
-              decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Buscar...', border: OutlineInputBorder()),
-              onChanged: (v) => setState(() => busca = v),
-            ),
-          ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              FilterChip(label: const Text('Todas'), selected: filtro == 'todas', onSelected: (_) => setState(() => filtro = 'todas')),
-              const SizedBox(width: 6),
-              FilterChip(label: const Text('Anotações'), selected: filtro == 'notas', onSelected: (_) => setState(() => filtro = 'notas')),
-              const SizedBox(width: 6),
-              FilterChip(label: const Text('Listas'), selected: filtro == 'listas', onSelected: (_) => setState(() => filtro = 'listas')),
-            ],
-          ),
-          Expanded(
-            child: lista.isEmpty
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(
-                        notas.isEmpty ? 'Nada por aqui ainda.\nToque no "+" para criar uma anotação ou uma lista.' : 'Nada encontrado.',
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 90),
-                    itemCount: lista.length,
-                    itemBuilder: (_, i) => _cartao(lista[i]),
-                  ),
-          ),
+          TelaPrincipal(onTema: widget.onTema, noturno: widget.noturno),
+          TelaAgenda(onTema: widget.onTema, noturno: widget.noturno, onAbrirOrcamento: () => setState(() => aba = 0)),
+          TelaNotas(onTema: widget.onTema, noturno: widget.noturno),
         ],
       ),
-      floatingActionButton: tecladoAberto ? null : FloatingActionButton(onPressed: _escolherTipo, child: const Icon(Icons.add)),
-    );
-  }
-}
-
-// =====================================================
-//  EDITOR DE ANOTAÇÃO / LISTA
-// =====================================================
-
-class EditorNota extends StatefulWidget {
-  final Nota nota;
-  final VoidCallback onMudou;
-  const EditorNota({super.key, required this.nota, required this.onMudou});
-  @override
-  State<EditorNota> createState() => _EditorNotaState();
-}
-
-class _EditorNotaState extends State<EditorNota> {
-  late final TextEditingController tituloCtrl;
-  late final TextEditingController textoCtrl;
-  final novoCtrl = TextEditingController();
-  final novoFoco = FocusNode();
-  final Map<ItemLista, TextEditingController> ctrls = {};
-
-  @override
-  void initState() {
-    super.initState();
-    tituloCtrl = TextEditingController(text: widget.nota.titulo);
-    textoCtrl = TextEditingController(text: widget.nota.texto);
-  }
-
-  @override
-  void dispose() {
-    tituloCtrl.dispose();
-    textoCtrl.dispose();
-    novoCtrl.dispose();
-    novoFoco.dispose();
-    for (final c in ctrls.values) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
-  TextEditingController _ctrlDe(ItemLista i) => ctrls.putIfAbsent(i, () => TextEditingController(text: i.texto));
-
-  Future<void> _escolherLembrete() async {
-    final n = widget.nota;
-    final atual = n.lembrete == null ? null : DateTime.tryParse(n.lembrete!);
-    final agora = DateTime.now();
-    final hoje = DateTime(agora.year, agora.month, agora.day);
-    final dia = await showDatePicker(
-      context: context,
-      initialDate: (atual != null && !atual.isBefore(hoje)) ? atual : hoje,
-      firstDate: hoje,
-      lastDate: DateTime(2040),
-    );
-    if (dia == null || !mounted) return;
-    final hora = await showTimePicker(context: context, initialTime: TimeOfDay(hour: atual?.hour ?? 9, minute: atual?.minute ?? 0));
-    if (hora == null || !mounted) return;
-    setState(() => n.lembrete = DateTime(dia.year, dia.month, dia.day, hora.hour, hora.minute).toIso8601String());
-    widget.onMudou();
-    await Notificacoes.pedirPermissao();
-    await _agendarLembreteNota(n);
-  }
-
-  void _tirarLembrete() {
-    setState(() => widget.nota.lembrete = null);
-    widget.onMudou();
-    _agendarLembreteNota(widget.nota);
-  }
-
-  void _addItem(String v) {
-    final t = v.trim();
-    if (t.isEmpty) return;
-    setState(() => widget.nota.itens.add(ItemLista(texto: t)));
-    novoCtrl.clear();
-    widget.onMudou();
-  }
-
-  void _removerItem(ItemLista i) {
-    setState(() => widget.nota.itens.remove(i));
-    ctrls.remove(i)?.dispose();
-    widget.onMudou();
-  }
-
-  void _limparConcluidos() {
-    final feitos = widget.nota.itens.where((i) => i.feito).toList();
-    if (feitos.isEmpty) return;
-    setState(() {
-      for (final i in feitos) {
-        widget.nota.itens.remove(i);
-        ctrls.remove(i)?.dispose();
-      }
-    });
-    widget.onMudou();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final n = widget.nota;
-    final vazia = n.vazia;
-    final Widget chipLembrete = widget.nota.lembrete == null
-        ? const SizedBox.shrink()
-        : Align(
-            alignment: Alignment.centerLeft,
-            child: InputChip(
-              avatar: const Icon(Icons.alarm, size: 18),
-              label: Text(_txtLembrete(widget.nota.lembrete).replaceFirst('⏰ ', '')),
-              onPressed: _escolherLembrete,
-              onDeleted: _tirarLembrete,
-            ),
-          );
-
-    final campoTitulo = TextField(
-      controller: tituloCtrl,
-      autofocus: vazia,
-      textCapitalization: TextCapitalization.sentences,
-      style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-      decoration: const InputDecoration(hintText: 'Título', border: InputBorder.none),
-      onChanged: (v) {
-        n.titulo = v;
-        widget.onMudou();
-      },
-    );
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(n.ehLista ? 'Lista' : 'Anotação'),
-        actions: [
-          IconButton(icon: Icon(n.lembrete == null ? Icons.alarm_add : Icons.alarm_on), tooltip: 'Lembrete', onPressed: _escolherLembrete),
-          if (n.ehLista) IconButton(icon: const Icon(Icons.cleaning_services), tooltip: 'Limpar concluídos', onPressed: _limparConcluidos),
-        ],
-      ),
-      body: n.ehLista
-          ? ListView(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-              children: [
-                campoTitulo,
-                chipLembrete,
-                ...n.itens.map((i) => Row(
-                      key: ObjectKey(i),
-                      children: [
-                        Checkbox(
-                          value: i.feito,
-                          onChanged: (v) {
-                            setState(() => i.feito = v ?? false);
-                            widget.onMudou();
-                          },
-                        ),
-                        Expanded(
-                          child: TextField(
-                            controller: _ctrlDe(i),
-                            style: TextStyle(decoration: i.feito ? TextDecoration.lineThrough : null, color: i.feito ? Colors.grey : null),
-                            decoration: const InputDecoration(border: InputBorder.none, isDense: true),
-                            onChanged: (v) {
-                              i.texto = v;
-                              widget.onMudou();
-                            },
-                          ),
-                        ),
-                        IconButton(icon: const Icon(Icons.close, size: 20), onPressed: () => _removerItem(i)),
-                      ],
-                    )),
-                Row(
-                  children: [
-                    const Padding(padding: EdgeInsets.symmetric(horizontal: 12), child: Icon(Icons.add)),
-                    Expanded(
-                      child: TextField(
-                        controller: novoCtrl,
-                        focusNode: novoFoco,
-                        textCapitalization: TextCapitalization.sentences,
-                        decoration: const InputDecoration(hintText: 'Adicionar item', border: InputBorder.none),
-                        onSubmitted: (v) {
-                          _addItem(v);
-                          novoFoco.requestFocus();
-                        },
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.check),
-                      tooltip: 'Adicionar',
-                      onPressed: () => _addItem(novoCtrl.text),
-                    ),
-                  ],
-                ),
+      bottomNavigationBar: tecladoAberto
+          ? null
+          : NavigationBar(
+              selectedIndex: aba,
+              onDestinationSelected: (i) => setState(() => aba = i),
+              destinations: const [
+                NavigationDestination(icon: Icon(Icons.account_balance_wallet_outlined), selectedIcon: Icon(Icons.account_balance_wallet), label: 'Orçamento'),
+                NavigationDestination(icon: Icon(Icons.calendar_month_outlined), selectedIcon: Icon(Icons.calendar_month), label: 'Agenda'),
+                NavigationDestination(icon: Icon(Icons.sticky_note_2_outlined), selectedIcon: Icon(Icons.sticky_note_2), label: 'Notas'),
               ],
-            )
-          : Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-              child: Column(
-                children: [
-                  campoTitulo,
-                  chipLembrete,
-                  Expanded(
-                    child: TextField(
-                      controller: textoCtrl,
-                      maxLines: null,
-                      expands: true,
-                      textAlignVertical: TextAlignVertical.top,
-                      textCapitalization: TextCapitalization.sentences,
-                      decoration: const InputDecoration(hintText: 'Escreva aqui...', border: InputBorder.none),
-                      onChanged: (v) {
-                        n.texto = v;
-                        widget.onMudou();
-                      },
-                    ),
-                  ),
-                ],
-              ),
             ),
     );
   }
