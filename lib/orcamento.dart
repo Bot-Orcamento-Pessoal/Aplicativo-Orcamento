@@ -311,7 +311,7 @@ List<DateTime> _vencimentosParcelas(DateTime compra, int fecha, int vence, int n
 
 class Backup {
   static const List<String> _chavesTexto = ['lancamentos', 'fixas', 'limites', 'agenda', 'notas'];
-  static const List<String> _chavesInt = ['agenda_prox_id', 'fixa_prox_nid', 'cartao_fecha', 'cartao_vence', 'aba_inicial']
+  static const List<String> _chavesInt = ['agenda_prox_id', 'fixa_prox_nid', 'cartao_fecha', 'cartao_vence', 'aba_inicial'];
   static Future<String> gerarTexto() async {
     final p = await SharedPreferences.getInstance();
     final dados = <String, dynamic>{};
