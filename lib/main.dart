@@ -176,6 +176,9 @@ class TelaRaiz extends StatefulWidget {
 class _TelaRaizState extends State<TelaRaiz> {
   int aba = abaInicial;
 
+  // canal com o Android: recebe o toque nos widgets da tela inicial
+  static const MethodChannel _canalWidget = MethodChannel('app/widget');
+
   @override
   void initState() {
     super.initState();
@@ -183,12 +186,33 @@ class _TelaRaizState extends State<TelaRaiz> {
     Notificacoes.destinoDeAbertura().then((d) {
       if (d != null && d.isNotEmpty) toqueNotificacao.value = '$d#${DateTime.now().microsecondsSinceEpoch}';
     });
+    _canalWidget.setMethodCallHandler((call) async {
+      if (call.method == 'destino') _irParaDestino(call.arguments as String?);
+    });
+    _lerDestinoInicial();
   }
 
   @override
   void dispose() {
     toqueNotificacao.removeListener(_aoToque);
+    _canalWidget.setMethodCallHandler(null);
     super.dispose();
+  }
+
+  // app aberto do zero pelo widget
+  Future<void> _lerDestinoInicial() async {
+    try {
+      final d = await _canalWidget.invokeMethod<String>('destinoInicial');
+      _irParaDestino(d);
+    } catch (_) {}
+  }
+
+  // toque no widget: vai para a aba certa
+  void _irParaDestino(String? d) {
+    if (d == null || !d.startsWith('aba:')) return;
+    final nome = d.substring(4);
+    final i = nome == 'orcamento' ? 0 : (nome == 'agenda' ? 1 : (nome == 'notas' ? 2 : -1));
+    if (i >= 0 && mounted) setState(() => aba = i);
   }
 
   // toque numa notificação: vai para a aba certa
