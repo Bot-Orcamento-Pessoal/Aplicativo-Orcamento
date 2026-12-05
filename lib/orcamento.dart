@@ -420,6 +420,8 @@ Future<void> abrirBackup(BuildContext context) async {
             onTap: () {
               Navigator.pop(ctx);
               _salvarBackupArquivo(context);
+            },
+          ),
           ListTile(
             leading: const Icon(Icons.home_outlined),
             title: const Text('Tela inicial do app'),
@@ -429,9 +431,7 @@ Future<void> abrirBackup(BuildContext context) async {
               _escolherTelaInicial(context);
             },
           ),
-          const Divider(height: 1),   
-            },
-          ),
+          const Divider(height: 1),
           ListTile(
             leading: const Icon(Icons.copy),
             title: const Text('Copiar backup como texto'),
@@ -501,6 +501,7 @@ Future<void> _escolherTelaInicial(BuildContext context) async {
     ),
   );
 }
+
 Future<void> _salvarBackupArquivo(BuildContext context) async {
   final msg = ScaffoldMessenger.of(context);
   final texto = await Backup.gerarTexto();
@@ -631,7 +632,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     'mercado': 'Mercado', 'supermercado': 'Mercado', 'feira': 'Mercado',
     'almoco': 'Alimentação', 'jantar': 'Alimentação', 'lanche': 'Alimentação', 'pizza': 'Alimentação',
     'acai': 'Alimentação', 'padaria': 'Alimentação', 'ifood': 'Alimentação', 'restaurante': 'Alimentação',
-    'gasolina': 'Combustível', 'etanol': 'Combustível', 'combustivel': 'Combustível',
+    'gasolina': 'Combustível', 'etanol': 'Combustível', 'combustivel': 'Combustivel',
     'oficina': 'Manutenção',
     'uber': 'Transporte', 'onibus': 'Transporte', 'metro': 'Transporte',
     'farmacia': 'Saúde', 'remedio': 'Saúde', 'consulta': 'Saúde', 'dentista': 'Saúde',
@@ -855,8 +856,8 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
       ];
 
   // Lista dos avisos que devem existir agora (só de contas ainda não pagas)
-  List<Map<String, dynamic>> _planoAvisos() {
-    final plano = <Map<String, dynamic>>[];
+  List> _planoAvisos() {
+    final plano = >[];
     final usados = <int>{};
     final agora = DateTime.now();
     final contas = _contasDasFixas(fixas, todos, mesesAFrente: 6);
@@ -1038,7 +1039,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
   }
 
   // Bloco de saldo (igual nos dois modos)
-    Widget _blocoSaldo(DateTime mes, {String titulo = 'Saldo do mês', bool compacto = false}) {
+  Widget _blocoSaldo(DateTime mes, {String titulo = 'Saldo do mês', bool compacto = false}) {
     final ent = soma(filtradosMes(mes), 'entrada');
     final gas = soma(filtradosMes(mes), 'gasto');
     final aPagar = _aPagar(mes);
@@ -1512,7 +1513,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     final aviso = _msgLimite(e.categoria, DateTime.tryParse(e.data) ?? DateTime.now());
     final extra = aviso != null ? '\n$aviso' : '';
     ScaffoldMessenger.of(context).clearSnackBars();
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text('"${e.descricao}" pago ✅$extra'),
       duration: const Duration(seconds: 8),
       action: SnackBarAction(
@@ -1527,36 +1528,36 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
 
   // Volta a despesa para "a pagar" (para quando pagou a errada)
   void _reabrirPagamento(Lancamento e) async {
-  final confirmar = await showDialog<bool>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      title: const Text('Reabrir pagamento?'),
-      content: const Text('Essa despesa vai voltar para "a pagar". Deseja continuar?'),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(ctx, false),
-          child: const Text('Cancelar'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(ctx, true),
-          child: const Text('Reabrir'),
-        ),
-      ],
-    ),
-  );
-  if (confirmar != true) return;
-  setState(() {
-    e.pago = false;
-    final prev = e.valorPrevisto;
-    if (prev != null) {
-      final f = _fixaPorId(e.fixaId);
-      if (f != null && f.valorFixo && f.valor == e.valor) f.valor = prev;
-      e.pendente = true;
-      e.valorPrevisto = null;
-    }
-  });
-  _salvar();
-}
+    final confirmar = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Reabrir pagamento?'),
+        content: const Text('Essa despesa vai voltar para "a pagar". Deseja continuar?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Reabrir'),
+          ),
+        ],
+      ),
+    );
+    if (confirmar != true) return;
+    setState(() {
+      e.pago = false;
+      final prev = e.valorPrevisto;
+      if (prev != null) {
+        final f = _fixaPorId(e.fixaId);
+        if (f != null && f.valorFixo && f.valor == e.valor) f.valor = prev;
+        e.pendente = true;
+        e.valorPrevisto = null;
+      }
+    });
+    _salvar();
+  }
 
   Future<void> _desfazerPagamento(Lancamento e) async {
     final ok = await showDialog<bool>(
@@ -2005,392 +2006,392 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
           IconButton(icon: const Icon(Icons.backup), tooltip: 'Backup', onPressed: () => abrirBackup(context)),
         ],
       ),
-            body: Padding(
+      body: Padding(
         padding: EdgeInsets.only(bottom: (modo == 1 && !tecladoAberto) ? 16 : 0),
         child: Column(
-        children: [
-          // SELETOR DE MODO - ASSISTENTE / APLICATIVO
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: SegmentedButton<int>(
-              segments: const [
-                ButtonSegment(value: 0, icon: Icon(Icons.smart_toy), label: Text('Assistente')),
-                ButtonSegment(value: 1, icon: Icon(Icons.apps), label: Text('Aplicativo')),
-              ],
-              selected: {modo},
-              onSelectionChanged: (s) => setState(() => modo = s.first),
+          children: [
+            // SELETOR DE MODO - ASSISTENTE / APLICATIVO
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: SegmentedButton<int>(
+                segments: const [
+                  ButtonSegment(value: 0, icon: Icon(Icons.smart_toy), label: Text('Assistente')),
+                  ButtonSegment(value: 1, icon: Icon(Icons.apps), label: Text('Aplicativo')),
+                ],
+                selected: {modo},
+                onSelectionChanged: (s) => setState(() => modo = s.first),
+              ),
             ),
-          ),
-          if (modo == 0) ..._telaAssistente(context, tecladoAberto, mesReal, alertasReal) else ...[
-            // ===== MODO APLICATIVO =====
-            if (!tecladoAberto) ...[
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    IconButton(icon: const Icon(Icons.chevron_left), onPressed: () => setState(() => mesAtual = DateTime(mesAtual.year, mesAtual.month - 1, 1))),
-                    Text(nomeMes(mesAtual), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                    IconButton(icon: const Icon(Icons.chevron_right), onPressed: () => setState(() => mesAtual = DateTime(mesAtual.year, mesAtual.month + 1, 1))),
-                  ],
-                ),
-              ),
-              _blocoSaldo(mesAtual),
-              const SizedBox(height: 8),
-                            Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: [
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        minimumSize: const Size(0, 34),
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        textStyle: const TextStyle(fontSize: 13),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      onPressed: () => _abrirForm(tipoPadrao: 'entrada'),
-                      icon: const Icon(Icons.add, size: 16),
-                      label: const Text('Entrada'),
-                    ),
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        minimumSize: const Size(0, 34),
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        textStyle: const TextStyle(fontSize: 13),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      onPressed: () => _abrirForm(tipoPadrao: 'gasto'),
-                      icon: const Icon(Icons.remove, size: 16),
-                      label: const Text('Gasto'),
-                    ),
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(0, 34),
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        textStyle: const TextStyle(fontSize: 13),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      onPressed: _abrirFormParcelado,
-                      icon: const Icon(Icons.credit_card, size: 16),
-                      label: const Text('Parcelado'),
-                    ),
-                  ],
-                ),
-              ),
-              if (alertasMes.isNotEmpty)
-                InkWell(
-                  onTap: () => tabCtrl.animateTo(1),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    child: Text('⚠️ ${alertasMes.length} aviso(s) - toque para ver', style: TextStyle(color: Colors.orange.shade800, fontWeight: FontWeight.bold, fontSize: 13)),
+            if (modo == 0) ..._telaAssistente(context, tecladoAberto, mesReal, alertasReal) else ...[
+              // ===== MODO APLICATIVO =====
+              if (!tecladoAberto) ...[
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      IconButton(icon: const Icon(Icons.chevron_left), onPressed: () => setState(() => mesAtual = DateTime(mesAtual.year, mesAtual.month - 1, 1))),
+                      Text(nomeMes(mesAtual), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                      IconButton(icon: const Icon(Icons.chevron_right), onPressed: () => setState(() => mesAtual = DateTime(mesAtual.year, mesAtual.month + 1, 1))),
+                    ],
                   ),
                 ),
-            ],
-            TabBar(
-              controller: tabCtrl,
-              isScrollable: true,
-              tabs: const [Tab(text: 'Lançamentos'), Tab(text: 'Resumos'), Tab(text: 'Comparar'), Tab(text: 'Fixas')],
-            ),
-            Expanded(
-              child: TabBarView(
-                controller: tabCtrl,
-                children: [
-                  // ---------- ABA LANÇAMENTOS ----------
-                  Column(
+                _blocoSaldo(mesAtual),
+                const SizedBox(height: 8),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
                     children: [
-                      Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: TextField(
-                          decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Buscar...', border: OutlineInputBorder()),
-                          onChanged: (v) => setState(() => busca = v),
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          minimumSize: const Size(0, 34),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          textStyle: const TextStyle(fontSize: 13),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
+                        onPressed: () => _abrirForm(tipoPadrao: 'entrada'),
+                        icon: const Icon(Icons.add, size: 16),
+                        label: const Text('Entrada'),
                       ),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          FilterChip(label: const Text('Todos'), selected: filtroTipo == 'todos', onSelected: (_) => setState(() => filtroTipo = 'todos')),
-                          const SizedBox(width: 6),
-                          FilterChip(label: const Text('Entradas'), selected: filtroTipo == 'entrada', onSelected: (_) => setState(() => filtroTipo = 'entrada')),
-                          const SizedBox(width: 6),
-                          FilterChip(label: const Text('Gastos'), selected: filtroTipo == 'gasto', onSelected: (_) => setState(() => filtroTipo = 'gasto')),
-                        ],
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          minimumSize: const Size(0, 34),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          textStyle: const TextStyle(fontSize: 13),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: () => _abrirForm(tipoPadrao: 'gasto'),
+                        icon: const Icon(Icons.remove, size: 16),
+                        label: const Text('Gasto'),
                       ),
-                      Expanded(
-                        child: lista.isEmpty
-                            ? const Center(child: Text('Nenhum lançamento neste mês'))
-                            : ListView.builder(
-                                padding: const EdgeInsets.only(bottom: 80),
-                                itemCount: lista.length,
-                                itemBuilder: (_, i) {
-                                  final e = lista[i];
-                                  final marca = e.fixaId != null ? '🔁 ' : (e.parcelaTotal != null ? '💳 ' : '');
-                                  final confirmar = e.pendente ? '  ⚠️ confirmar valor' : '';
-                                  String status = '';
-                                  if (!e.pago) {
-                                    final d = DateTime.tryParse(e.data) ?? DateTime.now();
-                                    final dd = DateTime(d.year, d.month, d.day);
-                                    if (dd == hojeD) {
-                                      status = '  📅 vence hoje';
-                                    } else if (dd.isBefore(hojeD)) {
-                                      status = '  ❗ atrasada';
-                                    } else {
-                                      status = '  ⏳ a pagar';
-                                    }
-                                  }
-                                  final corValor = !e.pago ? Colors.orange.shade800 : (e.tipo == 'entrada' ? Colors.green : Colors.red);
-                                  final valorTxt = Text(fmtV(e.valor), style: TextStyle(color: corValor, fontWeight: FontWeight.bold));
-                                  final botoes = <Widget>[];
-                                  if (!e.pago) {
-                                    botoes.add(Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      mainAxisAlignment: MainAxisAlignment.center,
-                                      children: [
-                                        valorTxt,
-                                        const SizedBox(height: 4),
-                                        SizedBox(
-                                          height: 30,
-                                          child: FilledButton(
-                                            style: FilledButton.styleFrom(
-                                              padding: const EdgeInsets.symmetric(horizontal: 14),
-                                              minimumSize: const Size(0, 30),
-                                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                            ),
-                                            onPressed: () => _pagar(e),
-                                            child: const Text('Pagar'),
-                                          ),
-                                        ),
-                                      ],
-                                    ));
-                                  } else {
-                                    botoes.add(valorTxt);
-                                    if (e.pendente) {
-                                      botoes.add(IconButton(
-                                        icon: const Icon(Icons.check_circle_outline, size: 22, color: Colors.orange),
-                                        tooltip: 'Confirmar valor',
-                                        visualDensity: VisualDensity.compact,
-                                        onPressed: () {
-                                          setState(() => e.pendente = false);
-                                          _salvar();
-                                        },
-                                      ));
-                                    }
-                                  }
-                                  botoes.add(IconButton(
-                                    icon: const Icon(Icons.delete, size: 20, color: Colors.red),
-                                    visualDensity: VisualDensity.compact,
-                                    onPressed: () => _excluir(e),
-                                  ));
-                                  final fixaPaga = (e.fixaId != null || e.parcelaTotal != null) && e.tipo == 'gasto' && e.pago;
-                                  final textoSub = '$marca${e.pagamento} • ${e.categoria}\n${fmtD(e.data)}$status$confirmar';
-                                  return Card(
-                                    margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                                    clipBehavior: Clip.antiAlias,
-                                    child: ListTile(
-                                    title: Text(e.descricao),
-                                    subtitle: fixaPaga
-                                        ? Column(
-                                            crossAxisAlignment: CrossAxisAlignment.start,
-                                            children: [
-                                              Text(textoSub),
-                                              Wrap(
-                                                crossAxisAlignment: WrapCrossAlignment.center,
-                                                spacing: 6,
-                                                children: [
-                                                  const Icon(Icons.check_circle, color: Colors.green, size: 18),
-                                                  const Text('PAGO', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)),
-                                                  TextButton.icon(
-                                                    style: TextButton.styleFrom(
-                                                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                                                      minimumSize: const Size(0, 30),
-                                                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                                      foregroundColor: Colors.orange.shade800,
-                                                    ),
-                                                    onPressed: () => _desfazerPagamento(e),
-                                                    icon: const Icon(Icons.undo, size: 16),
-                                                    label: const Text('Desfazer pagamento'),
-                                                    ComprovanteBotao(
-                                                    lancamento: e,
-                                                    onMudou: () {
-                                                      setState(() {});
-                                                      _salvar();
-                                                    },
-                                                  ),                                                    
-                                                  ),
-                                                ],
-                                              ),
-                                            ],
-                                          )
-                                        : Text(textoSub),
-                                    isThreeLine: true,
-                                    trailing: Row(mainAxisSize: MainAxisSize.min, children: botoes),
-                                    onTap: () => _abrirForm(editar: e),
-                                    ),
-                                  );
-                                },
-                              ),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 34),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          textStyle: const TextStyle(fontSize: 13),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: _abrirFormParcelado,
+                        icon: const Icon(Icons.credit_card, size: 16),
+                        label: const Text('Parcelado'),
                       ),
                     ],
                   ),
-
-                  // ---------- ABA RESUMOS ----------
-                  SingleChildScrollView(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                ),
+                if (alertasMes.isNotEmpty)
+                  InkWell(
+                    onTap: () => tabCtrl.animateTo(1),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      child: Text('⚠️ ${alertasMes.length} aviso(s) - toque para ver', style: TextStyle(color: Colors.orange.shade800, fontWeight: FontWeight.bold, fontSize: 13)),
+                    ),
+                  ),
+              ],
+              TabBar(
+                controller: tabCtrl,
+                isScrollable: true,
+                tabs: const [Tab(text: 'Lançamentos'), Tab(text: 'Resumos'), Tab(text: 'Comparar'), Tab(text: 'Fixas')],
+              ),
+              Expanded(
+                child: TabBarView(
+                  controller: tabCtrl,
+                  children: [
+                    // ---------- ABA LANÇAMENTOS ----------
+                    Column(
                       children: [
-                        if (alertasMes.isNotEmpty) _cardAlertas(alertasMes, max: 10, margem: const EdgeInsets.only(bottom: 12)),
+                        Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: TextField(
+                            decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Buscar...', border: OutlineInputBorder()),
+                            onChanged: (v) => setState(() => busca = v),
+                          ),
+                        ),
                         Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Expanded(
-                              child: Text('📊 Gastos por categoria - ${nomeMes(mesAtual)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                            ),
-                            TextButton.icon(onPressed: _abrirLimites, icon: const Icon(Icons.flag, size: 18), label: const Text('Limites')),
+                            FilterChip(label: const Text('Todos'), selected: filtroTipo == 'todos', onSelected: (_) => setState(() => filtroTipo = 'todos')),
+                            const SizedBox(width: 6),
+                            FilterChip(label: const Text('Entradas'), selected: filtroTipo == 'entrada', onSelected: (_) => setState(() => filtroTipo = 'entrada')),
+                            const SizedBox(width: 6),
+                            FilterChip(label: const Text('Gastos'), selected: filtroTipo == 'gasto', onSelected: (_) => setState(() => filtroTipo = 'gasto')),
                           ],
                         ),
-                        const SizedBox(height: 8),
-                        if (catsResumo.isEmpty) const Text('Sem gastos pagos neste mês'),
-                        ...catsResumo.map((c) {
-                          final gasto = _gastoCat(c, mesAtual);
-                          final lim = limites[c] ?? 0;
-                          final temLim = lim > 0;
-                          final pct = temLim ? gasto / lim : 0.0;
-                          Color cor = Theme.of(context).colorScheme.primary;
-                          if (temLim && pct >= 1) {
-                            cor = Colors.red;
-                          } else if (temLim && pct >= 0.8) {
-                            cor = Colors.orange;
-                          }
-                          final valorBarra = temLim ? (pct > 1 ? 1.0 : pct) : (gasto / maxCat);
-                          return Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Text(c),
-                                    Text(temLim ? '${fmtV(gasto)} de ${fmtV(lim)}' : fmtV(gasto)),
-                                  ],
+                        Expanded(
+                          child: lista.isEmpty
+                              ? const Center(child: Text('Nenhum lançamento neste mês'))
+                              : ListView.builder(
+                                  padding: const EdgeInsets.only(bottom: 80),
+                                  itemCount: lista.length,
+                                  itemBuilder: (_, i) {
+                                    final e = lista[i];
+                                    final marca = e.fixaId != null ? '🔁 ' : (e.parcelaTotal != null ? '💳 ' : '');
+                                    final confirmar = e.pendente ? '  ⚠️ confirmar valor' : '';
+                                    String status = '';
+                                    if (!e.pago) {
+                                      final d = DateTime.tryParse(e.data) ?? DateTime.now();
+                                      final dd = DateTime(d.year, d.month, d.day);
+                                      if (dd == hojeD) {
+                                        status = '  📅 vence hoje';
+                                      } else if (dd.isBefore(hojeD)) {
+                                        status = '  ❗ atrasada';
+                                      } else {
+                                        status = '  ⏳ a pagar';
+                                      }
+                                    }
+                                    final corValor = !e.pago ? Colors.orange.shade800 : (e.tipo == 'entrada' ? Colors.green : Colors.red);
+                                    final valorTxt = Text(fmtV(e.valor), style: TextStyle(color: corValor, fontWeight: FontWeight.bold));
+                                    final botoes = <Widget>[];
+                                    if (!e.pago) {
+                                      botoes.add(Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        children: [
+                                          valorTxt,
+                                          const SizedBox(height: 4),
+                                          SizedBox(
+                                            height: 30,
+                                            child: FilledButton(
+                                              style: FilledButton.styleFrom(
+                                                padding: const EdgeInsets.symmetric(horizontal: 14),
+                                                minimumSize: const Size(0, 30),
+                                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                              ),
+                                              onPressed: () => _pagar(e),
+                                              child: const Text('Pagar'),
+                                            ),
+                                          ),
+                                        ],
+                                      ));
+                                    } else {
+                                      botoes.add(valorTxt);
+                                      if (e.pendente) {
+                                        botoes.add(IconButton(
+                                          icon: const Icon(Icons.check_circle_outline, size: 22, color: Colors.orange),
+                                          tooltip: 'Confirmar valor',
+                                          visualDensity: VisualDensity.compact,
+                                          onPressed: () {
+                                            setState(() => e.pendente = false);
+                                            _salvar();
+                                          },
+                                        ));
+                                      }
+                                    }
+                                    botoes.add(IconButton(
+                                      icon: const Icon(Icons.delete, size: 20, color: Colors.red),
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: () => _excluir(e),
+                                    ));
+                                    final fixaPaga = (e.fixaId != null || e.parcelaTotal != null) && e.tipo == 'gasto' && e.pago;
+                                    final textoSub = '$marca${e.pagamento} • ${e.categoria}\n${fmtD(e.data)}$status$confirmar';
+                                    return Card(
+                                      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                                      clipBehavior: Clip.antiAlias,
+                                      child: ListTile(
+                                        title: Text(e.descricao),
+                                        subtitle: fixaPaga
+                                            ? Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(textoSub),
+                                                  Wrap(
+                                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                                    spacing: 6,
+                                                    children: [
+                                                      const Icon(Icons.check_circle, color: Colors.green, size: 18),
+                                                      const Text('PAGO', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)),
+                                                      TextButton.icon(
+                                                        style: TextButton.styleFrom(
+                                                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                                                          minimumSize: const Size(0, 30),
+                                                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                                          foregroundColor: Colors.orange.shade800,
+                                                        ),
+                                                        onPressed: () => _desfazerPagamento(e),
+                                                        icon: const Icon(Icons.undo, size: 16),
+                                                        label: const Text('Desfazer pagamento'),
+                                                      ),
+                                                      ComprovanteBotao(
+                                                        lancamento: e,
+                                                        onMudou: () {
+                                                          setState(() {});
+                                                          _salvar();
+                                                        },
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ],
+                                              )
+                                            : Text(textoSub),
+                                        isThreeLine: true,
+                                        trailing: Row(mainAxisSize: MainAxisSize.min, children: botoes),
+                                        onTap: () => _abrirForm(editar: e),
+                                      ),
+                                    );
+                                  },
                                 ),
-                                const SizedBox(height: 4),
-                                LinearProgressIndicator(value: valorBarra, minHeight: 14, borderRadius: BorderRadius.circular(8), color: cor),
-                                if (temLim && pct >= 0.8)
-                                  Padding(
-                                    padding: const EdgeInsets.only(top: 2),
-                                    child: Text(
-                                      pct >= 1 ? '🚨 Passou do limite' : '⚠️ Perto do limite (${(pct * 100).round()}%)',
-                                      style: TextStyle(color: cor, fontSize: 12),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          );
-                        }),
-                        const SizedBox(height: 16),
-                        const Text('💳 Por forma de pagamento', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                        ...porPagamento.entries.map((e) => ListTile(
-                              title: Text(e.key),
-                              trailing: Text(fmtV(e.value), style: const TextStyle(fontWeight: FontWeight.bold)),
-                            )),
-                        const SizedBox(height: 60),
-                      ],
-                    ),
-                  ),
-
-                  // ---------- ABA COMPARAR ----------
-                  SingleChildScrollView(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      children: [
-                        Text('Comparando ${nomeMes(mesAnterior)} x ${nomeMes(mesAtual)}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                        const SizedBox(height: 12),
-                        Card(child: ListTile(title: const Text('Entradas'), subtitle: Text('Mês passado: ${fmtV(antEntr)}'), trailing: Text(fmtV(atualEntr), style: const TextStyle(fontWeight: FontWeight.bold)))),
-                        Card(child: ListTile(title: const Text('Gastos'), subtitle: Text('Mês passado: ${fmtV(antGas)}'), trailing: Text(fmtV(atualGas), style: const TextStyle(fontWeight: FontWeight.bold)))),
-                        Card(child: ListTile(title: const Text('Saldo'), subtitle: Text('Mês passado: ${fmtV(antEntr - antGas)}'), trailing: Text(fmtV(atualEntr - atualGas), style: const TextStyle(fontWeight: FontWeight.bold)))),
-                        const SizedBox(height: 12),
-                        Text(
-                          atualGas > antGas ? '⚠️ Gastou ${fmtV(atualGas - antGas)} A MAIS' : '✅ Gastou ${fmtV(antGas - atualGas)} A MENOS',
-                          style: const TextStyle(fontSize: 16),
                         ),
                       ],
                     ),
-                  ),
 
-                  // ---------- ABA FIXAS ----------
-                  Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Row(
-                          children: [
-                            Expanded(
+                    // ---------- ABA RESUMOS ----------
+                    SingleChildScrollView(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (alertasMes.isNotEmpty) _cardAlertas(alertasMes, max: 10, margem: const EdgeInsets.only(bottom: 12)),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text('📊 Gastos por categoria - ${nomeMes(mesAtual)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                              ),
+                              TextButton.icon(onPressed: _abrirLimites, icon: const Icon(Icons.flag, size: 18), label: const Text('Limites')),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          if (catsResumo.isEmpty) const Text('Sem gastos pagos neste mês'),
+                          ...catsResumo.map((c) {
+                            final gasto = _gastoCat(c, mesAtual);
+                            final lim = limites[c] ?? 0;
+                            final temLim = lim > 0;
+                            final pct = temLim ? gasto / lim : 0.0;
+                            Color cor = Theme.of(context).colorScheme.primary;
+                            if (temLim && pct >= 1) {
+                              cor = Colors.red;
+                            } else if (temLim && pct >= 0.8) {
+                              cor = Colors.orange;
+                            }
+                            final valorBarra = temLim ? (pct > 1 ? 1.0 : pct) : (gasto / maxCat);
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text('Entradas fixas: ${fmtV(totEntrFixas)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
-                                  Text('Despesas fixas: ${fmtV(totDespFixas)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red)),
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text(c),
+                                      Text(temLim ? '${fmtV(gasto)} de ${fmtV(lim)}' : fmtV(gasto)),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  LinearProgressIndicator(value: valorBarra, minHeight: 14, borderRadius: BorderRadius.circular(8), color: cor),
+                                  if (temLim && pct >= 0.8)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 2),
+                                      child: Text(
+                                        pct >= 1 ? '🚨 Passou do limite' : '⚠️ Perto do limite (${(pct * 100).round()}%)',
+                                        style: TextStyle(color: cor, fontSize: 12),
+                                      ),
+                                    ),
                                 ],
                               ),
-                            ),
-                            ElevatedButton.icon(onPressed: () => _abrirFormFixa(), icon: const Icon(Icons.add), label: const Text('Nova')),
-                          ],
-                        ),
+                            );
+                          }),
+                          const SizedBox(height: 16),
+                          const Text('💳 Por forma de pagamento', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                          ...porPagamento.entries.map((e) => ListTile(
+                                title: Text(e.key),
+                                trailing: Text(fmtV(e.value), style: const TextStyle(fontWeight: FontWeight.bold)),
+                              )),
+                          const SizedBox(height: 60),
+                        ],
                       ),
-                      Expanded(
-                        child: fixas.isEmpty
-                            ? const Center(
-                                child: Padding(
-                                  padding: EdgeInsets.all(24),
-                                  child: Text(
-                                    'Nada fixo ainda.\nToque em "Nova" para cadastrar aluguel, internet, salário...',
-                                    textAlign: TextAlign.center,
-                                  ),
+                    ),
+
+                    // ---------- ABA COMPARAR ----------
+                    SingleChildScrollView(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        children: [
+                          Text('Comparando ${nomeMes(mesAnterior)} x ${nomeMes(mesAtual)}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                          const SizedBox(height: 12),
+                          Card(child: ListTile(title: const Text('Entradas'), subtitle: Text('Mês passado: ${fmtV(antEntr)}'), trailing: Text(fmtV(atualEntr), style: const TextStyle(fontWeight: FontWeight.bold)))),
+                          Card(child: ListTile(title: const Text('Gastos'), subtitle: Text('Mês passado: ${fmtV(antGas)}'), trailing: Text(fmtV(atualGas), style: const TextStyle(fontWeight: FontWeight.bold)))),
+                          Card(child: ListTile(title: const Text('Saldo'), subtitle: Text('Mês passado: ${fmtV(antEntr - antGas)}'), trailing: Text(fmtV(atualEntr - atualGas), style: const TextStyle(fontWeight: FontWeight.bold)))),
+                          const SizedBox(height: 12),
+                          Text(
+                            atualGas > antGas ? '⚠️ Gastou ${fmtV(atualGas - antGas)} A MAIS' : '✅ Gastou ${fmtV(antGas - atualGas)} A MENOS',
+                            style: const TextStyle(fontSize: 16),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    // ---------- ABA FIXAS ----------
+                    Column(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('Entradas fixas: ${fmtV(totEntrFixas)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
+                                    Text('Despesas fixas: ${fmtV(totDespFixas)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red)),
+                                  ],
                                 ),
-                              )
-                            : ListView.builder(
-                                padding: const EdgeInsets.only(bottom: 80),
-                                itemCount: fixas.length,
-                                itemBuilder: (_, i) {
-                                  final f = fixas[i];
-                                  final ehEntrada = f.tipo == 'entrada';
-                                  final icone = ehEntrada ? '💰' : '💸';
-                                  final infoValor = f.valorFixo ? 'valor fixo' : 'valor muda todo mês';
-                                  final duracao = f.meses > 0 ? ' • ${f.gerados.length} de ${f.meses} meses' : ' • sem fim';
-                                  final estado = !f.ativa ? ' • ⏸ pausada' : (_fixaConcluida(f) ? ' • ✅ concluída' : '');
-                                  final diaTxt = ehEntrada ? 'Recebe todo dia ${f.dia}' : 'Vence todo dia ${f.dia}';
-                                  final avisoTxt = (!ehEntrada && f.avisar) ? ' • 🔔 avisa' : '';
-                                  return ListTile(
-                                    title: Text('$icone ${f.descricao}', style: TextStyle(color: _fixaVigente(f) ? null : Colors.grey)),
-                                    subtitle: Text('$diaTxt • ${f.categoria}\n$infoValor$duracao$estado$avisoTxt'),
-                                    isThreeLine: true,
-                                    trailing: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(fmtV(f.valor), style: TextStyle(fontWeight: FontWeight.bold, color: ehEntrada ? Colors.green : Colors.red)),
-                                        IconButton(
-                                          icon: const Icon(Icons.delete, size: 20, color: Colors.red),
-                                          visualDensity: VisualDensity.compact,
-                                          onPressed: () => _excluirFixa(f),
-                                        ),
-                                      ],
-                                    ),
-                                    onTap: () => _abrirFormFixa(editar: f),
-                                  );
-                                },
                               ),
-                      ),
-                    ],
-                  ),
-                ],
+                              ElevatedButton.icon(onPressed: () => _abrirFormFixa(), icon: const Icon(Icons.add), label: const Text('Nova')),
+                            ],
+                          ),
+                        ),
+                        Expanded(
+                          child: fixas.isEmpty
+                              ? const Center(
+                                  child: Padding(
+                                    padding: EdgeInsets.all(24),
+                                    child: Text(
+                                      'Nada fixo ainda.\nToque em "Nova" para cadastrar aluguel, internet, salário...',
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ),
+                                )
+                              : ListView.builder(
+                                  padding: const EdgeInsets.only(bottom: 80),
+                                  itemCount: fixas.length,
+                                  itemBuilder: (_, i) {
+                                    final f = fixas[i];
+                                    final ehEntrada = f.tipo == 'entrada';
+                                    final icone = ehEntrada ? '💰' : '💸';
+                                    final infoValor = f.valorFixo ? 'valor fixo' : 'valor muda todo mês';
+                                    final duracao = f.meses > 0 ? ' • ${f.gerados.length} de ${f.meses} meses' : ' • sem fim';
+                                    final estado = !f.ativa ? ' • ⏸ pausada' : (_fixaConcluida(f) ? ' • ✅ concluída' : '');
+                                    final diaTxt = ehEntrada ? 'Recebe todo dia ${f.dia}' : 'Vence todo dia ${f.dia}';
+                                    final avisoTxt = (!ehEntrada && f.avisar) ? ' • 🔔 avisa' : '';
+                                    return ListTile(
+                                      title: Text('$icone ${f.descricao}', style: TextStyle(color: _fixaVigente(f) ? null : Colors.grey)),
+                                      subtitle: Text('$diaTxt • ${f.categoria}\n$infoValor$duracao$estado$avisoTxt'),
+                                      isThreeLine: true,
+                                      trailing: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(fmtV(f.valor), style: TextStyle(fontWeight: FontWeight.bold, color: ehEntrada ? Colors.green : Colors.red)),
+                                          IconButton(
+                                            icon: const Icon(Icons.delete, size: 20, color: Colors.red),
+                                            visualDensity: VisualDensity.compact,
+                                            onPressed: () => _excluirFixa(f),
+                                          ),
+                                        ],
+                                      ),
+                                      onTap: () => _abrirFormFixa(editar: f),
+                                    );
+                                  },
+                                ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
-            ),
+            ],
           ],
-        ],
+        ),
       ),
-      ),        
       floatingActionButton: modo == 1 && !tecladoAberto
           ? FloatingActionButton(onPressed: () => _abrirForm(), child: const Icon(Icons.add))
           : null,
