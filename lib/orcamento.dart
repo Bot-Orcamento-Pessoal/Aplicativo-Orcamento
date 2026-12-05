@@ -2109,7 +2109,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                         child: lista.isEmpty
                             ? const Center(child: Text('Nenhum lançamento neste mês'))
                             : ListView.builder(
-                                padding: const EdgeInsets.only(bottom: 80),
+                                padding: const EdgeInsets.only(bottom: 140),
                                 itemCount: lista.length,
                                 itemBuilder: (_, i) {
                                   final e = lista[i];
