@@ -85,6 +85,7 @@ class Lancamento {
   int? parcelaNum; // compra parcelada no cartão: número desta parcela
   int? parcelaTotal; // compra parcelada no cartão: total de parcelas
   String? compraId; // liga todas as parcelas da mesma compra
+  String? comprovante; // nome do arquivo do comprovante de pagamento (guardado na pasta do app)
 
   Lancamento({
     required this.descricao,
@@ -100,6 +101,7 @@ class Lancamento {
     this.parcelaNum,
     this.parcelaTotal,
     this.compraId,
+    this.comprovante,
   });
 
   Map<String, dynamic> toJson() => {
@@ -116,6 +118,7 @@ class Lancamento {
         'parcelaNum': parcelaNum,
         'parcelaTotal': parcelaTotal,
         'compraId': compraId,
+        'comprovante': comprovante,
       };
 
   factory Lancamento.fromJson(Map<String, dynamic> j) => Lancamento(
@@ -132,6 +135,7 @@ class Lancamento {
         parcelaNum: j['parcelaNum'] == null ? null : int.tryParse(j['parcelaNum'].toString()),
         parcelaTotal: j['parcelaTotal'] == null ? null : int.tryParse(j['parcelaTotal'].toString()),
         compraId: j['compraId']?.toString(),
+        comprovante: j['comprovante']?.toString(),
       );
 }
 
@@ -307,7 +311,7 @@ List<DateTime> _vencimentosParcelas(DateTime compra, int fecha, int vence, int n
 
 class Backup {
   static const List<String> _chavesTexto = ['lancamentos', 'fixas', 'limites', 'agenda', 'notas'];
-  static const List<String> _chavesInt = ['agenda_prox_id', 'fixa_prox_nid', 'cartao_fecha', 'cartao_vence'];
+  static const List<String> _chavesInt = ['agenda_prox_id', 'fixa_prox_nid', 'cartao_fecha', 'cartao_vence', 'aba_inicial'];
 
   static Future<String> gerarTexto() async {
     final p = await SharedPreferences.getInstance();
@@ -401,7 +405,7 @@ Future<void> abrirBackup(BuildContext context) async {
         children: [
           const Padding(
             padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
-            child: Align(alignment: Alignment.centerLeft, child: Text('Backup dos dados', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold))),
+            child: Align(alignment: Alignment.centerLeft, child: Text('Backup e ajustes', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold))),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -410,6 +414,16 @@ Future<void> abrirBackup(BuildContext context) async {
               child: Text(ultimo == null ? 'Você ainda não fez nenhum backup.' : 'Último backup: $ultimo', style: const TextStyle(fontSize: 13)),
             ),
           ),
+          ListTile(
+            leading: const Icon(Icons.home_outlined),
+            title: const Text('Tela inicial do app'),
+            subtitle: const Text('Escolha qual aba abre primeiro'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _escolherTelaInicial(context);
+            },
+          ),
+          const Divider(height: 1),
           ListTile(
             leading: const Icon(Icons.save_alt),
             title: const Text('Salvar backup em arquivo'),
@@ -447,6 +461,44 @@ Future<void> abrirBackup(BuildContext context) async {
           const SizedBox(height: 8),
         ],
       ),
+    ),
+  );
+}
+
+Future<void> _escolherTelaInicial(BuildContext context) async {
+  final p = await SharedPreferences.getInstance();
+  var atual = p.getInt('aba_inicial') ?? 0;
+  if (!context.mounted) return;
+  await showDialog(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setM) {
+        Widget op(int i, IconData icone, String nome) => ListTile(
+              leading: Icon(icone),
+              title: Text(nome),
+              trailing: atual == i ? const Icon(Icons.check_circle, color: Color(0xFF22C55E)) : null,
+              onTap: () async {
+                await p.setInt('aba_inicial', i);
+                abaInicial = i;
+                setM(() => atual = i);
+                if (ctx.mounted) Navigator.pop(ctx);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Pronto! Da próxima vez o app abre em $nome')));
+                }
+              },
+            );
+        return AlertDialog(
+          title: const Text('Tela inicial do app'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              op(0, Icons.account_balance_wallet_outlined, 'Orçamento'),
+              op(1, Icons.calendar_month_outlined, 'Agenda'),
+              op(2, Icons.sticky_note_2_outlined, 'Notas'),
+            ],
+          ),
+        );
+      },
     ),
   );
 }
@@ -988,7 +1040,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
   }
 
   // Bloco de saldo (igual nos dois modos)
-    Widget _blocoSaldo(DateTime mes, {String titulo = 'Saldo do mês', bool compacto = false}) {
+  Widget _blocoSaldo(DateTime mes, {String titulo = 'Saldo do mês', bool compacto = false}) {
     final ent = soma(filtradosMes(mes), 'entrada');
     final gas = soma(filtradosMes(mes), 'gasto');
     final aPagar = _aPagar(mes);
@@ -1037,7 +1089,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
@@ -1054,10 +1106,10 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
           const SizedBox(height: 2),
           Text(
             fmtV(saldoMes),
-            style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: saldoMes < 0 ? const Color(0xFFB91C1C) : Colors.white, shadows: sombra),
+            style: TextStyle(fontSize: 42, fontWeight: FontWeight.bold, color: saldoMes < 0 ? const Color(0xFFB91C1C) : Colors.white, shadows: sombra),
           ),
           Text('Saldo total: ${fmtV(saldoTotal)}', style: const TextStyle(fontSize: 13, color: Colors.white, shadows: sombra)),
-          const SizedBox(height: 6),
+          const SizedBox(height: 12),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [mini('Entradas', ent), mini('Gastos', gas), mini('A pagar', aPagar)],
@@ -1161,6 +1213,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                       parcelaNum: editar?.parcelaNum,
                       parcelaTotal: editar?.parcelaTotal,
                       compraId: editar?.compraId,
+                      comprovante: editar?.comprovante,
                       pendente: false,
                       pago: tipo == 'entrada' ? true : pago,
                     );
@@ -1463,17 +1516,24 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
     ScaffoldMessenger.of(context).clearSnackBars();
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text('"${e.descricao}" pago ✅$extra'),
+      duration: const Duration(seconds: 8),
       action: SnackBarAction(
-        label: 'Desfazer',
-        onPressed: () => _reabrirPagamento(e),
+        label: 'Anexar comprovante',
+        onPressed: () => anexarComprovante(context, e, () {
+          setState(() {});
+          _salvar();
+        }),
       ),
     ));
   }
 
   // Volta a despesa para "a pagar" (para quando pagou a errada)
   void _reabrirPagamento(Lancamento e) {
+    final comp = e.comprovante;
+    if (comp != null) Comprovantes.apagar(comp);
     setState(() {
       e.pago = false;
+      e.comprovante = null;
       final prev = e.valorPrevisto;
       if (prev != null) {
         final f = _fixaPorId(e.fixaId);
@@ -1933,8 +1993,8 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
           IconButton(icon: const Icon(Icons.backup), tooltip: 'Backup', onPressed: () => abrirBackup(context)),
         ],
       ),
-            body: Padding(
-        padding: EdgeInsets.only(bottom: (modo == 1 && !tecladoAberto) ? 16 : 0),
+      body: Padding(
+        padding: EdgeInsets.only(bottom: (modo == 1 && !tecladoAberto) ? 72 : 0),
         child: Column(
         children: [
           // SELETOR DE MODO - ASSISTENTE / APLICATIVO
@@ -1965,7 +2025,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
               ),
               _blocoSaldo(mesAtual),
               const SizedBox(height: 8),
-                            Padding(
+              Padding(
                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
                 child: Wrap(
                   spacing: 8,
@@ -2139,6 +2199,13 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                                                     icon: const Icon(Icons.undo, size: 16),
                                                     label: const Text('Desfazer pagamento'),
                                                   ),
+                                                  ComprovanteBotao(
+                                                    lancamento: e,
+                                                    onMudou: () {
+                                                      setState(() {});
+                                                      _salvar();
+                                                    },
+                                                  ),
                                                 ],
                                               ),
                                             ],
@@ -2311,7 +2378,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
           ],
         ],
       ),
-      ),        
+      ),
       floatingActionButton: modo == 1 && !tecladoAberto
           ? FloatingActionButton(onPressed: () => _abrirForm(), child: const Icon(Icons.add))
           : null,
