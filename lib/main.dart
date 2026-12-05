@@ -204,11 +204,14 @@ class _TelaRaizState extends State<TelaRaiz> {
     try {
       final d = await _canalWidget.invokeMethod<String>('destinoInicial');
       _irParaDestino(d);
-    } catch (_) {}
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('TESTE erro canal: $e')));
+    }
   }
 
   // toque no widget: vai para a aba certa
   void _irParaDestino(String? d) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('TESTE widget recebeu: $d')));
     if (d == null || !d.startsWith('aba:')) return;
     final nome = d.substring(4);
     final i = nome == 'orcamento' ? 0 : (nome == 'agenda' ? 1 : (nome == 'notas' ? 2 : -1));
