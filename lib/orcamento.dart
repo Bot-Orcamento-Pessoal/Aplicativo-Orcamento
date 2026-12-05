@@ -2325,4 +2325,179 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
                                             ],
                                           )
                                         : Text(textoSub),
-              
+                                    isThreeLine: true,
+                                    trailing: Row(mainAxisSize: MainAxisSize.min, children: botoes),
+                                    onTap: () => _abrirForm(editar: e),
+                                    ),
+                                  );
+                                },
+                              ),
+                      ),
+                    ],
+                  ),
+
+                  // ---------- ABA RESUMOS ----------
+                  SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 90),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (alertasMes.isNotEmpty) _cardAlertas(alertasMes, max: 10, margem: const EdgeInsets.only(bottom: 12)),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text('📊 Gastos por categoria - ${nomeMes(mesAtual)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                            ),
+                            TextButton.icon(onPressed: _abrirLimites, icon: const Icon(Icons.flag, size: 18), label: const Text('Limites')),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        if (catsResumo.isEmpty) const Text('Sem gastos pagos neste mês'),
+                        ...catsResumo.map((c) {
+                          final gasto = _gastoCat(c, mesAtual);
+                          final lim = limites[c] ?? 0;
+                          final temLim = lim > 0;
+                          final pct = temLim ? gasto / lim : 0.0;
+                          Color cor = Theme.of(context).colorScheme.primary;
+                          if (temLim && pct >= 1) {
+                            cor = Colors.red;
+                          } else if (temLim && pct >= 0.8) {
+                            cor = Colors.orange;
+                          }
+                          final valorBarra = temLim ? (pct > 1 ? 1.0 : pct) : (gasto / maxCat);
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(c),
+                                    Text(temLim ? '${fmtV(gasto)} de ${fmtV(lim)}' : fmtV(gasto)),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                LinearProgressIndicator(value: valorBarra, minHeight: 14, borderRadius: BorderRadius.circular(8), color: cor),
+                                if (temLim && pct >= 0.8)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 2),
+                                    child: Text(
+                                      pct >= 1 ? '🚨 Passou do limite' : '⚠️ Perto do limite (${(pct * 100).round()}%)',
+                                      style: TextStyle(color: cor, fontSize: 12),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          );
+                        }),
+                        const SizedBox(height: 16),
+                        const Text('💳 Por forma de pagamento', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                        ...porPagamento.entries.map((e) => ListTile(
+                              title: Text(e.key),
+                              trailing: Text(fmtV(e.value), style: const TextStyle(fontWeight: FontWeight.bold)),
+                            )),
+                        const SizedBox(height: 60),
+                      ],
+                    ),
+                  ),
+
+                  // ---------- ABA COMPARAR ----------
+                  SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 90),
+                    child: Column(
+                      children: [
+                        Text('Comparando ${nomeMes(mesAnterior)} x ${nomeMes(mesAtual)}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                        const SizedBox(height: 12),
+                        Card(child: ListTile(title: const Text('Entradas'), subtitle: Text('Mês passado: ${fmtV(antEntr)}'), trailing: Text(fmtV(atualEntr), style: const TextStyle(fontWeight: FontWeight.bold)))),
+                        Card(child: ListTile(title: const Text('Gastos'), subtitle: Text('Mês passado: ${fmtV(antGas)}'), trailing: Text(fmtV(atualGas), style: const TextStyle(fontWeight: FontWeight.bold)))),
+                        Card(child: ListTile(title: const Text('Saldo'), subtitle: Text('Mês passado: ${fmtV(antEntr - antGas)}'), trailing: Text(fmtV(atualEntr - atualGas), style: const TextStyle(fontWeight: FontWeight.bold)))),
+                        const SizedBox(height: 12),
+                        Text(
+                          atualGas > antGas ? '⚠️ Gastou ${fmtV(atualGas - antGas)} A MAIS' : '✅ Gastou ${fmtV(antGas - atualGas)} A MENOS',
+                          style: const TextStyle(fontSize: 16),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  // ---------- ABA FIXAS ----------
+                  Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text('Entradas fixas: ${fmtV(totEntrFixas)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
+                                  Text('Despesas fixas: ${fmtV(totDespFixas)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red)),
+                                ],
+                              ),
+                            ),
+                            ElevatedButton.icon(onPressed: () => _abrirFormFixa(), icon: const Icon(Icons.add), label: const Text('Nova')),
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        child: fixas.isEmpty
+                            ? const Center(
+                                child: Padding(
+                                  padding: EdgeInsets.all(24),
+                                  child: Text(
+                                    'Nada fixo ainda.\nToque em "Nova" para cadastrar aluguel, internet, salário...',
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ),
+                              )
+                            : ListView.builder(
+                                padding: const EdgeInsets.only(bottom: 80),
+                                itemCount: fixas.length,
+                                itemBuilder: (_, i) {
+                                  final f = fixas[i];
+                                  final ehEntrada = f.tipo == 'entrada';
+                                  final icone = ehEntrada ? '💰' : '💸';
+                                  final infoValor = f.valorFixo ? 'valor fixo' : 'valor muda todo mês';
+                                  final duracao = f.meses > 0 ? ' • ${f.gerados.length} de ${f.meses} meses' : ' • sem fim';
+                                  final estado = !f.ativa ? ' • ⏸ pausada' : (_fixaConcluida(f) ? ' • ✅ concluída' : '');
+                                  final diaTxt = ehEntrada ? 'Recebe todo dia ${f.dia}' : 'Vence todo dia ${f.dia}';
+                                  final avisoTxt = (!ehEntrada && f.avisar) ? ' • 🔔 avisa' : '';
+                                  return ListTile(
+                                    title: Text('$icone ${f.descricao}', style: TextStyle(color: _fixaVigente(f) ? null : Colors.grey)),
+                                    subtitle: Text('$diaTxt • ${f.categoria}\n$infoValor$duracao$estado$avisoTxt'),
+                                    isThreeLine: true,
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(fmtV(f.valor), style: TextStyle(fontWeight: FontWeight.bold, color: ehEntrada ? Colors.green : Colors.red)),
+                                        IconButton(
+                                          icon: const Icon(Icons.delete, size: 20, color: Colors.red),
+                                          visualDensity: VisualDensity.compact,
+                                          onPressed: () => _excluirFixa(f),
+                                        ),
+                                      ],
+                                    ),
+                                    onTap: () => _abrirFormFixa(editar: f),
+                                  );
+                                },
+                              ),
+                      ),
+                    ],
+                  ),
+
+                  // ---------- ABA PARCELADOS ----------
+                  _abaParcelados(),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+      floatingActionButton: modo == 1 && !tecladoAberto
+          ? FloatingActionButton(onPressed: () => _abrirForm(), child: const Icon(Icons.add))
+          : null,
+    );
+  }
+}
