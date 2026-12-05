@@ -988,52 +988,82 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
   }
 
   // Bloco de saldo (igual nos dois modos)
-  Widget _blocoSaldo(DateTime mes, {String titulo = 'Saldo do mês', bool compacto = false}) {
+    Widget _blocoSaldo(DateTime mes, {String titulo = 'Saldo do mês', bool compacto = false}) {
     final ent = soma(filtradosMes(mes), 'entrada');
     final gas = soma(filtradosMes(mes), 'gasto');
     final aPagar = _aPagar(mes);
     final saldoMes = ent - gas;
     final saldoTotal = soma(todos, 'entrada') - soma(todos, 'gasto');
     final cs = Theme.of(context).colorScheme;
-    Widget coluna(String rotulo, double v, Color cor) => Column(
+
+    // versão pequena (usada dentro do modo Assistente)
+    if (compacto) {
+      Widget coluna(String rotulo, double v, Color cor) => Column(
+            children: [
+              Text(rotulo, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+              const SizedBox(height: 2),
+              Text(fmtV(v), style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: cor)),
+            ],
+          );
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(titulo, style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+          const SizedBox(height: 2),
+          Text(fmtV(saldoMes), style: TextStyle(fontSize: 30, fontWeight: FontWeight.bold, color: saldoMes < 0 ? Colors.red : const Color(0xFF16A34A))),
+          Text('Saldo total: ${fmtV(saldoTotal)}', style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: [
+              coluna('Entradas', ent, const Color(0xFF16A34A)),
+              coluna('Gastos', gas, Colors.red),
+              coluna('A pagar', aPagar, Colors.orange.shade800),
+            ],
+          ),
+        ],
+      );
+    }
+
+    // card verde clarinho com número grande
+    const sombra = <Shadow>[Shadow(color: Color(0x33000000), blurRadius: 4, offset: Offset(0, 1))];
+    Widget mini(String rotulo, double v) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(rotulo, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
-            const SizedBox(height: 2),
-            Text(fmtV(v), style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: cor)),
+            Text(rotulo, style: const TextStyle(fontSize: 12, color: Color(0xFFF0FDF4), shadows: sombra)),
+            Text(fmtV(v), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white, shadows: sombra)),
           ],
         );
-    final conteudo = Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(titulo, style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
-        const SizedBox(height: 2),
-        Text(
-          fmtV(saldoMes),
-          style: TextStyle(fontSize: compacto ? 30 : 38, fontWeight: FontWeight.bold, color: saldoMes < 0 ? Colors.red : const Color(0xFF16A34A)),
-        ),
-        Text('Saldo total: ${fmtV(saldoTotal)}', style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
-        const SizedBox(height: 12),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
-          children: [
-            coluna('Entradas', ent, const Color(0xFF16A34A)),
-            coluna('Gastos', gas, Colors.red),
-            coluna('A pagar', aPagar, Colors.orange.shade800),
-          ],
-        ),
-      ],
-    );
-    if (compacto) return conteudo;
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
       decoration: BoxDecoration(
-        color: cs.surface,
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF86D69D), Color(0xFFBFE8CB)],
+        ),
         borderRadius: BorderRadius.circular(22),
-        boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 16, offset: Offset(0, 6))],
+        boxShadow: const [BoxShadow(color: Color(0x1F22C55E), blurRadius: 18, offset: Offset(0, 8))],
       ),
-      child: conteudo,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(titulo, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.white, shadows: sombra)),
+          const SizedBox(height: 2),
+          Text(
+            fmtV(saldoMes),
+            style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: saldoMes < 0 ? const Color(0xFFB91C1C) : Colors.white, shadows: sombra),
+          ),
+          Text('Saldo total: ${fmtV(saldoTotal)}', style: const TextStyle(fontSize: 13, color: Colors.white, shadows: sombra)),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [mini('Entradas', ent), mini('Gastos', gas), mini('A pagar', aPagar)],
+          ),
+        ],
+      ),
     );
   }
 
@@ -1903,7 +1933,9 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
           IconButton(icon: const Icon(Icons.backup), tooltip: 'Backup', onPressed: () => abrirBackup(context)),
         ],
       ),
-      body: Column(
+            body: Padding(
+        padding: EdgeInsets.only(bottom: (modo == 1 && !tecladoAberto) ? 16 : 0),
+        child: Column(
         children: [
           // SELETOR DE MODO - ASSISTENTE / APLICATIVO
           Padding(
@@ -1933,21 +1965,46 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
               ),
               _blocoSaldo(mesAtual),
               const SizedBox(height: 8),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Row(
+                            Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
                   children: [
-                    Expanded(child: ElevatedButton.icon(onPressed: () => _abrirForm(tipoPadrao: 'entrada'), icon: const Icon(Icons.add), label: const Text('Entrada'))),
-                    const SizedBox(width: 8),
-                    Expanded(child: ElevatedButton.icon(onPressed: () => _abrirForm(tipoPadrao: 'gasto'), icon: const Icon(Icons.remove), label: const Text('Gasto'))),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        minimumSize: const Size(0, 34),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        textStyle: const TextStyle(fontSize: 13),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () => _abrirForm(tipoPadrao: 'entrada'),
+                      icon: const Icon(Icons.add, size: 16),
+                      label: const Text('Entrada'),
+                    ),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        minimumSize: const Size(0, 34),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        textStyle: const TextStyle(fontSize: 13),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () => _abrirForm(tipoPadrao: 'gasto'),
+                      icon: const Icon(Icons.remove, size: 16),
+                      label: const Text('Gasto'),
+                    ),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 34),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        textStyle: const TextStyle(fontSize: 13),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: _abrirFormParcelado,
+                      icon: const Icon(Icons.credit_card, size: 16),
+                      label: const Text('Parcelado'),
+                    ),
                   ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(onPressed: _abrirFormParcelado, icon: const Icon(Icons.credit_card), label: const Text('Compra parcelada no cartão')),
                 ),
               ),
               if (alertasMes.isNotEmpty)
@@ -2254,6 +2311,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> with SingleTickerProvider
           ],
         ],
       ),
+      ),        
       floatingActionButton: modo == 1 && !tecladoAberto
           ? FloatingActionButton(onPressed: () => _abrirForm(), child: const Icon(Icons.add))
           : null,
